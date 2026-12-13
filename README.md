@@ -164,3 +164,12 @@ nécessaire. Après un build de production, déployez le contenu de `frontend/di
 sur IIS.
 # QRCOLLECT
 # QRCOLLECT
+
+
+GIT
+cd /e/web/QRCOLLECT
+git status
+git branch
+git add .
+git commit -m "Mise à jour de l'application"
+git push origin collect

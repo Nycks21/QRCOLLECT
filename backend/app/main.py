@@ -1326,6 +1326,7 @@ def delete_photo(
     )
     if not photo:
         raise HTTPException(status_code=404, detail="Photo introuvable.")
+    photo_id = photo.ID_PHOTO
     original = Path(photo.CHEMIN_FICHIER)
     thumbnail = THUMBNAILS / f"{original.stem}_thumb{original.suffix}"
     db.delete(photo)

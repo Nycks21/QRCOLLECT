@@ -21,9 +21,11 @@ from sqlalchemy.orm import sessionmaker
 from app import main
 from app.database import Base
 from app.models import (
+    Activity,
     AccountRecoveryCode,
     AppConfiguration,
     DeviceSession,
+    Photo,
     Publication,
     User,
 )
@@ -190,6 +192,11 @@ class RegistrationFlowTests(unittest.TestCase):
         self.assertNotIn("id", created.json())
         self.assertNotIn("id", created.json()["content"])
         self.assertIn(main.ACCOUNT_SESSION_COOKIE, registration_client.cookies)
+
+        account_profile = registration_client.get("/api/account/session")
+        self.assertEqual(account_profile.status_code, 200)
+        self.assertIn("content", account_profile.json())
+        self.assertEqual(account_profile.json()["content"]["photos"], [])
 
         saved = registration_client.post(
             "/api/contents",
@@ -604,3 +611,35 @@ class RegistrationFlowTests(unittest.TestCase):
             },
         )
         self.assertEqual(oversized.status_code, 413)
+
+    def test_photo_can_be_deleted_during_account_edit(self):
+        self.client.get("/api/registration/session")
+        self.client.post(
+            "/api/users/register",
+            json={
+                "nom": "Test",
+                "prenoms": "Suppression",
+                "telephone": "0340000021",
+            },
+        )
+        image_buffer = io.BytesIO()
+        Image.new("RGB", (2, 2), color="green").save(image_buffer, format="PNG")
+        uploaded = self.client.post(
+            "/api/photos/upload?order=1&idempotence_key=delete-photo-test",
+            files={"file": ("photo.png", image_buffer.getvalue(), "image/png")},
+        )
+        self.assertEqual(uploaded.status_code, 200)
+
+        deleted = self.client.delete(f"/api/photos/{uploaded.json()['name']}")
+
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(deleted.json(), {"deleted": True})
+        profile = self.client.get("/api/account/session")
+        self.assertEqual(profile.status_code, 200)
+        self.assertEqual(profile.json()["content"]["photos"], [])
+        with self.session_factory() as db:
+            self.assertEqual(db.query(Photo).count(), 0)
+            activity = db.query(Activity).filter(
+                Activity.ACTION == "SUPPRESSION_PHOTO",
+            ).one()
+            self.assertTrue(activity.DETAILS.startswith("PHOTO="))

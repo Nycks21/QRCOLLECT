@@ -26,6 +26,14 @@ const maxPhotos = 4
 
 const remaining = computed(() => 5000 - texte.value.length)
 const currentStep = computed(() => Math.min(step.value, 3))
+const orderedPhotos = computed(() => [...photos.value].sort((a, b) => a.order - b.order))
+const photoSlots = computed(() => Array.from({ length: maxPhotos }, (_, index) => {
+  const order = index + 1
+  return {
+    order,
+    photo: orderedPhotos.value[index] || null,
+  }
+}))
 const formattedCooldown = computed(() => {
   const minutes = String(Math.floor(cooldownSeconds.value / 60)).padStart(2, '0')
   const seconds = String(cooldownSeconds.value % 60).padStart(2, '0')
@@ -175,7 +183,9 @@ function resetRegistration() {
 
 function applyProfile(data) {
   if (!data || !data.content) {
-    throw new Error('Réponse du serveur incomplète : les données du contenu n’ont pas été reçues.')
+    throw new Error(
+      'Le serveur n’a pas renvoyé le contenu du compte. Redémarrez l’API QR COLLECT, puis rechargez la page.',
+    )
   }
   user.value = data
   profile.value = { nom: data.nom, prenoms: data.prenoms, telephone: data.telephone }
@@ -328,7 +338,18 @@ async function uploadPhoto(event) {
     notice.value = 'Vous pouvez enregistrer quatre photos au maximum.'
     return
   }
-  const order = photos.value.length + 1
+  const occupiedOrders = new Set([
+    ...photos.value.map((photo) => Number(photo.order)),
+    ...Object.entries(uploading.value)
+      .filter(([, progress]) => progress < 100)
+      .map(([activeOrder]) => Number(activeOrder)),
+  ])
+  const order = photoSlots.value.find((slot) => !occupiedOrders.has(slot.order))?.order
+  if (!order) {
+    notice.value = 'Les quatre emplacements photo sont déjà utilisés.'
+    event.target.value = ''
+    return
+  }
   const key = `${user.value.code}-${order}-${crypto.randomUUID()}`
   uploading.value[order] = 0
   const form = new FormData()
@@ -353,15 +374,21 @@ async function uploadPhoto(event) {
       xhr.onerror = () => reject(new Error('Problème réseau pendant le téléversement.'))
       xhr.send(form)
     })
-    photos.value.push({
-      name: result.name,
-      order: result.order,
-      status: result.status,
-      url: `${api}/storage/originals/${result.name}`,
-      thumbnail: `${api}/storage/thumbnails/${result.name.replace(/\.[^.]+$/, '')}_thumb${result.name.substring(result.name.lastIndexOf('.'))}`,
-    })
+    photos.value = [
+      ...photos.value.filter((photo) => photo.order !== result.order),
+      {
+        name: result.name,
+        order: result.order,
+        status: result.status,
+        url: `${api}/storage/originals/${result.name}`,
+        thumbnail: `${api}/storage/thumbnails/${result.name.replace(/\.[^.]+$/, '')}_thumb${result.name.substring(result.name.lastIndexOf('.'))}`,
+      },
+    ].sort((a, b) => a.order - b.order)
     uploading.value[order] = 100
-  } catch (error) { notice.value = error.message }
+  } catch (error) {
+    delete uploading.value[order]
+    notice.value = error.message
+  }
   event.target.value = ''
 }
 
@@ -523,11 +550,13 @@ onBeforeUnmount(() => {
           </label>
         </div>
         <div class="photo-grid">
-          <div v-for="photo in photos" :key="photo.name" class="photo-item">
-            <img :src="photo.thumbnail?.startsWith('http') ? photo.thumbnail : `${api}${photo.thumbnail}`" :alt="photo.name" />
-            <button type="button" @click="removePhoto(photo)" aria-label="Supprimer">×</button>
+          <div v-for="slot in photoSlots" :key="slot.order" :class="slot.photo ? 'photo-item' : 'photo-empty'">
+            <template v-if="slot.photo">
+              <img :src="slot.photo.thumbnail?.startsWith('http') ? slot.photo.thumbnail : `${api}${slot.photo.thumbnail}`" :alt="slot.photo.name" />
+              <button type="button" @click="removePhoto(slot.photo)" aria-label="Supprimer">×</button>
+            </template>
+            <template v-else>PHOTO {{ slot.order }}</template>
           </div>
-          <div v-for="n in Math.max(0, maxPhotos - photos.length)" :key="`empty-${n}`" class="photo-empty">PHOTO {{ photos.length + n }}</div>
         </div>
         <div v-for="(progress, order) in uploading" :key="order" v-show="progress < 100" class="progress-row">
           <span>Photo {{ order }}</span><div><i :style="{ width: `${progress}%` }"></i></div><b>{{ progress }}%</b>
@@ -548,7 +577,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="preview-text"><small>Votre texte</small><p>{{ texte }}</p></div>
         <div class="photo-grid preview">
-          <img v-for="photo in photos" :key="photo.name" :src="photo.url" :alt="photo.name" />
+          <img v-for="photo in orderedPhotos" :key="photo.name" :src="photo.url" :alt="photo.name" />
         </div>
         <div class="actions">
           <button class="ghost" @click="step = 2">Modifier</button>

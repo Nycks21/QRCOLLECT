@@ -393,7 +393,7 @@ onBeforeUnmount(() => {
             <h2>Lien QR</h2>
             <p>Copiez ce lien vers votre générateur de QR Code.</p>
             <div class="qr-placeholder"><div class="qr-grid"></div></div>
-            <code>{{ qrUrl }}</code>
+            <code>{{"https://depose-stillness-daycare.ngrok-free.dev/"}}</code>
           </section>
         </div>
 
