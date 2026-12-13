@@ -166,10 +166,10 @@ sur IIS.
 # QRCOLLECT
 
 
-GIT
-cd /e/web/QRCOLLECT
+Commande GIT
+
 git status
 git branch
 git add .
-git commit -m "Mise à jour de l'application"
+git commit -m "Version ..."
 git push origin collect
