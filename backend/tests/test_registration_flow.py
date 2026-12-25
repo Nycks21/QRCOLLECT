@@ -373,6 +373,45 @@ class RegistrationFlowTests(unittest.TestCase):
         self.assertIsNotNone(expires_at.tzinfo)
         self.assertGreater(expires_at, main.utc_now().replace(tzinfo=expires_at.tzinfo))
 
+    def test_recovery_request_rejects_unknown_phone_first(self):
+        public_client = TestClient(main.app)
+        try:
+            response = public_client.post(
+                "/api/account-recovery/request",
+                json={"telephone": "0349999999"},
+            )
+            self.assertEqual(response.status_code, 404)
+            detail = response.json()["detail"]
+            self.assertEqual(detail["code"], "phone_not_found")
+            self.assertEqual(detail["message"], "Le numéro n'existe pas.")
+        finally:
+            public_client.close()
+
+        with self.session_factory() as db:
+            self.assertEqual(db.query(AccountRecoveryCode).count(), 0)
+
+    def test_recovery_request_rejects_deleted_account_phone(self):
+        self.client.get("/api/registration/session")
+        self.client.post(
+            "/api/users/register",
+            json={"nom": "Paul", "prenoms": "Rabe", "telephone": "0340000018"},
+        )
+        with self.session_factory() as db:
+            user = db.query(User).filter(User.TELEPHONE == "0340000018").one()
+            user.IS_DELETED = True
+            db.commit()
+
+        public_client = TestClient(main.app)
+        try:
+            response = public_client.post(
+                "/api/account-recovery/request",
+                json={"telephone": "0340000018"},
+            )
+            self.assertEqual(response.status_code, 404)
+            self.assertEqual(response.json()["detail"]["code"], "phone_not_found")
+        finally:
+            public_client.close()
+
     def test_expired_recovery_code_is_removed_from_admin_list(self):
         self.client.get("/api/registration/session")
         self.client.post(

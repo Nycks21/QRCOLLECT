@@ -336,8 +336,10 @@ onBeforeUnmount(() => {
     <aside class="admin-sidebar">
       <div class="brand light"><span class="brand-mark">QC</span><b>QR COLLECT</b></div>
       <nav v-if="token">
-        <button :class="{ selected: currentView === 'overview' }" @click="currentView = 'overview'">Vue d’ensemble</button>
-        <button :class="{ selected: currentView === 'recovery' }" @click="currentView = 'recovery'">Récupération d’accès</button>
+        <button :class="{ selected: currentView === 'overview' }" @click="currentView = 'overview'">Vue
+          d’ensemble</button>
+        <button :class="{ selected: currentView === 'recovery' }" @click="currentView = 'recovery'">Récupération
+          d’accès</button>
         <button :class="{ selected: currentView === 'recycle' }" @click="showRecycle">Corbeille</button>
       </nav>
       <div v-if="token" class="theme-control">
@@ -364,7 +366,11 @@ onBeforeUnmount(() => {
 
     <section v-else class="admin-content">
       <header>
-        <div><p>ADMINISTRATION</p><h1>{{ currentView === 'recycle' ? 'Corbeille' : currentView === 'recovery' ? 'Récupération d’accès' : 'Tableau de bord' }}</h1></div>
+        <div>
+          <p>ADMINISTRATION</p>
+          <h1>{{ currentView === 'recycle' ? 'Corbeille' : currentView === 'recovery' ? 'Récupération d’accès' :
+            'Tableau de bord' }}</h1>
+        </div>
         <div :class="['publication-badge', { off: !publication }]">{{ publication ? 'ACTIVE' : 'ARRÊTÉE' }}</div>
       </header>
 
@@ -386,22 +392,67 @@ onBeforeUnmount(() => {
                 <i></i>
               </button>
             </label>
-            <label>Message de fermeture<textarea v-model="publicationMessage" rows="3" placeholder="Message affiché aux participants"></textarea></label>
+            <label>Message de fermeture<textarea v-model="publicationMessage" rows="3"
+                placeholder="Message affiché aux participants"></textarea></label>
           </section>
 
           <section class="admin-card qr-card">
             <h2>Lien QR</h2>
             <p>Copiez ce lien vers votre générateur de QR Code.</p>
-            <div class="qr-placeholder"><div class="qr-grid"></div></div>
-            <code>{{"https://depose-stillness-daycare.ngrok-free.dev/"}}</code>
+            <div class="qr-placeholder">
+              <div class="qr-grid"></div>
+            </div>
+            <code>{{ "https://depose-stillness-daycare.ngrok-free.dev/" }}</code>
           </section>
         </div>
 
         <section class="admin-card users-card" v-if="dashboard">
+          <div class="table-footer">
+            <p class="table-range">{{ paginationSummary }}</p>
+            <div class="table-footer-controls">
+              <label class="pagination-control">
+                <span>Lignes par page</span>
+                <select :value="usersPageSize" @change="changeUsersPageSize">
+                  <option v-for="size in userPageSizes" :key="size" :value="size">
+                    {{ size === 0 ? 'Tous' : size }}
+                  </option>
+                </select>
+              </label>
+              <div class="page-navigation">
+                <button class="pagination-button" :disabled="!dashboard || dashboard.usersPage <= 1"
+                  @click="navigateUsersPage(usersPage - 1)">
+                  Précédent
+                </button>
+                <label class="page-selector">
+                  <span>Page</span>
+                  <select :value="usersPage" @change="changeUsersPage">
+                    <option v-for="page in dashboard.usersPages" :key="page" :value="page">
+                      {{ page }}
+                    </option>
+                  </select>
+                  <span>sur {{ dashboard.usersPages }}</span>
+                </label>
+                <button class="pagination-button" :disabled="!dashboard || dashboard.usersPage >= dashboard.usersPages"
+                  @click="navigateUsersPage(usersPage + 1)">
+                  Suivante
+                </button>
+              </div>
+            </div>
+          </div>
+          <br />
           <h2>Dernières inscriptions</h2>
           <div class="table-wrap">
             <table class="admin-users-table">
-              <thead><tr><th>ID</th><th>Nom</th><th>Téléphone</th><th>Date de création</th><th>Statut</th><th>Action</th></tr></thead>
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Nom</th>
+                  <th>Téléphone</th>
+                  <th>Date de création</th>
+                  <th>Statut</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
               <tbody>
                 <tr v-for="user in dashboard.usersList" :key="user.id">
                   <td data-label="ID">{{ user.code }}</td>
@@ -413,52 +464,17 @@ onBeforeUnmount(() => {
                   </td>
                   <td class="action-cell" data-label="Action">
                     <div class="action-buttons">
-                      <button class="preview-button" :disabled="previewLoading || actionInProgress" @click="showPreview(user)">Aperçu</button>
-                      <button class="delete-button" :disabled="actionInProgress" @click="confirmDelete(user)">Supprimer</button>
+                      <button class="preview-button" :disabled="previewLoading || actionInProgress"
+                        @click="showPreview(user)">Aperçu</button>
+                      <button class="delete-button" :disabled="actionInProgress"
+                        @click="confirmDelete(user)">Supprimer</button>
                     </div>
                   </td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <div class="table-footer">
-              <p class="table-range">{{ paginationSummary }}</p>
-              <div class="table-footer-controls">
-                <label class="pagination-control">
-                  <span>Lignes par page</span>
-                  <select :value="usersPageSize" @change="changeUsersPageSize">
-                    <option v-for="size in userPageSizes" :key="size" :value="size">
-                      {{ size === 0 ? 'Tous' : size }}
-                    </option>
-                  </select>
-                </label>
-                <div class="page-navigation">
-                  <button
-                    class="pagination-button"
-                    :disabled="!dashboard || dashboard.usersPage <= 1"
-                    @click="navigateUsersPage(usersPage - 1)"
-                  >
-                    Précédent
-                  </button>
-                  <label class="page-selector">
-                    <span>Page</span>
-                    <select :value="usersPage" @change="changeUsersPage">
-                      <option v-for="page in dashboard.usersPages" :key="page" :value="page">
-                        {{ page }}
-                      </option>
-                    </select>
-                    <span>sur {{ dashboard.usersPages }}</span>
-                  </label>
-                  <button
-                    class="pagination-button"
-                    :disabled="!dashboard || dashboard.usersPage >= dashboard.usersPages"
-                    @click="navigateUsersPage(usersPage + 1)"
-                  >
-                    Suivante
-                  </button>
-                </div>
-              </div>
-          </div>
+
         </section>
       </template>
 
@@ -480,7 +496,9 @@ onBeforeUnmount(() => {
                 <td data-label="Nom + Prénom">{{ row.nom }} {{ row.prenoms }}</td>
                 <td data-label="Numéro tél">{{ row.telephone }}</td>
                 <td data-label="Code temporaire"><code>{{ row.code }}</code></td>
-                <td data-label="Minuteur"><span class="recovery-minuter">{{ formatRecoveryRemaining(row.expiresAt) }}</span></td>
+                <td data-label="Minuteur"><span class="recovery-minuter">{{ formatRecoveryRemaining(row.expiresAt)
+                    }}</span>
+                </td>
               </tr>
               <tr v-if="!recoveryRows.length">
                 <td colspan="4" class="recovery-empty">Aucun code temporaire actif.</td>
@@ -488,7 +506,9 @@ onBeforeUnmount(() => {
             </tbody>
           </table>
         </div>
-        <p class="recovery-admin-warning">Ne communiquez jamais le code dans un canal public. Un seul code est autorisé par inscription et par minute.</p>
+        <p class="recovery-admin-warning">Ne communiquez jamais le code dans un canal public. Un seul code est autorisé
+          par
+          inscription et par minute.</p>
       </section>
 
       <section v-else-if="currentView === 'recycle'" class="admin-card users-card recycle-card">
@@ -499,19 +519,31 @@ onBeforeUnmount(() => {
         <div v-else class="table-wrap">
           <table class="recycle-table">
             <thead>
-              <tr><th>ID</th><th>Utilisateur</th><th>Texte</th><th>Photos</th><th>Date de suppression</th><th>Statut</th></tr>
+              <tr>
+                <th>ID</th>
+                <th>Utilisateur</th>
+                <th>Texte</th>
+                <th>Photos</th>
+                <th>Date de suppression</th>
+                <th>Statut</th>
+              </tr>
             </thead>
             <tbody>
               <tr v-for="item in recycleItems" :key="item.id">
                 <td data-label="ID">{{ item.code }}</td>
                 <td data-label="Utilisateur">{{ item.nom }} {{ item.prenoms }}<small>{{ item.telephone }}</small></td>
-                <td data-label="Texte"><div class="recycle-text" :title="item.texte">{{ item.texte || 'Aucun texte enregistré.' }}</div></td>
+                <td data-label="Texte">
+                  <div class="recycle-text" :title="item.texte">{{ item.texte || 'Aucun texte enregistré.' }}</div>
+                </td>
                 <td data-label="Photos">{{ item.photoCount }}</td>
                 <td data-label="Date de suppression">{{ formatDate(item.dateSuppression) }}</td>
                 <td class="recycle-status" data-label="Statut">
                   <span class="status deleted">Corbeille</span>
-                  <button class="restore-button" :disabled="actionInProgress" @click="confirmRestore(item)">Restaurer</button>
-                  <button class="delete-button" :disabled="actionInProgress" @click="confirmPermanentDelete(item)">Supprimer définitivement</button>
+                  <button class="restore-button" :disabled="actionInProgress"
+                    @click="confirmRestore(item)">Restaurer</button>
+                  <button class="delete-button" :disabled="actionInProgress"
+                    @click="confirmPermanentDelete(item)">Supprimer
+                    définitivement</button>
                 </td>
               </tr>
             </tbody>
@@ -538,8 +570,8 @@ onBeforeUnmount(() => {
               <p v-else class="preview-muted">Aucun texte fourni.</p>
             </div>
             <div class="admin-preview-photos">
-              <a v-for="photo in previewUser.content.photos" :key="photo.name"
-                 :href="previewPhotoUrl(photo.url)" target="_blank" rel="noopener noreferrer">
+              <a v-for="photo in previewUser.content.photos" :key="photo.name" :href="previewPhotoUrl(photo.url)"
+                target="_blank" rel="noopener noreferrer">
                 <img :src="previewPhotoUrl(photo.thumbnail || photo.url)" :alt="photo.name" />
                 <span>Photo {{ photo.order }}</span>
               </a>
@@ -555,11 +587,8 @@ onBeforeUnmount(() => {
           <p>{{ confirmation.message }}</p>
           <div class="confirm-actions">
             <button class="ghost" :disabled="actionInProgress" @click="confirmation = null">Annuler</button>
-            <button
-              :class="confirmation.action === 'restore' ? 'restore-button' : 'delete-button'"
-              :disabled="actionInProgress"
-              @click="runConfirmedAction"
-            >
+            <button :class="confirmation.action === 'restore' ? 'restore-button' : 'delete-button'"
+              :disabled="actionInProgress" @click="runConfirmedAction">
               {{ actionInProgress ? 'Traitement…' : confirmation.confirmLabel }}
             </button>
           </div>

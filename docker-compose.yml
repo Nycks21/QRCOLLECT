@@ -5,7 +5,12 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL:-sqlite:////data/qrcollect.db}
       RECYCLE_ROOT: /app/RECYCLE
+      ENV: ${ENV:-development}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-changeme}
+      ADMIN_TOKEN_SECRET: ${ADMIN_TOKEN_SECRET:-changeme_secret}
+      QRCOLLECT_ALLOWED_ORIGINS: ${QRCOLLECT_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
     volumes:
+      - ./backend:/app
       - qrcollect_storage:/app/storage
       - qrcollect_recycle:/app/RECYCLE
       - qrcollect_data:/data
@@ -15,9 +20,12 @@ services:
   frontend:
     image: node:22-alpine
     working_dir: /app
-    command: sh -c "npm install && npm run dev -- --port 5173"
+    command: sh -c "npm install && npm run dev -- --port 5173 --host"
+    environment:
+      VITE_API_URL: http://localhost:8000
     volumes:
       - ./frontend:/app
+      - /app/node_modules
     ports:
       - "5173:5173"
     depends_on:

@@ -1,6 +1,78 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import rawCountries from '../assets/countries-main/countries.json'
+import { useI18n } from '../composables/useI18n'
 
+const { t, lang, supported, setLanguage } = useI18n()
+
+/* [NEW] Métadonnées de langue : label affiché + code flag-icons */
+const LANG_META = {
+
+  en: { label: 'US', flag: 'us' },
+  es: { label: 'ES', flag: 'es' },
+  fi: { label: 'FI', flag: 'fi' },
+  fr: { label: 'FR', flag: 'fr' },
+  mg: { label: 'MG', flag: 'mg' },
+  sv: { label: 'SV', flag: 'se' },
+}
+
+function langFlag(code) {
+  return LANG_META[code]?.flag || code
+}
+
+function langLabel(code) {
+  return LANG_META[code]?.label || String(code).toUpperCase()
+}
+
+const langDropdownOpen = ref(false)
+const langFieldRef = ref(null)
+
+function toggleLangDropdown() {
+  langDropdownOpen.value = !langDropdownOpen.value
+}
+
+function selectLanguage(code) {
+  setLanguage(code)
+  langDropdownOpen.value = false
+}
+
+/* ===================== Normalisation du JSON pays ===================== */
+function normalizeCountry(c) {
+  const dialRaw = String(c.phone_code || '').trim()
+  const dial = dialRaw.startsWith('+') ? dialRaw : dialRaw ? `+${dialRaw}` : ''
+  const format = String(c.phone_format || '').trim()
+  const groups = format
+    .split(/[\s-]+/)
+    .filter(Boolean)
+    .map((block) => block.replace(/[^#0-9]/g, '').length)
+    .filter((n) => n > 0)
+  const localLength = groups.reduce((s, n) => s + n, 0) || 0
+  const iso2 = (c.iso2 || '').toUpperCase()
+  const flag =
+    c.flag_emoji ||
+    (iso2.length === 2
+      ? iso2.replace(/./g, (ch) => String.fromCodePoint(127397 + ch.charCodeAt(0)))
+      : '')
+  return {
+    iso2,
+    iso3: c.iso3 || '',
+    dial,
+    localLength,
+    groups: groups.length ? groups : localLength ? [localLength] : [],
+    placeholder: format.replace(/[#0]/g, '0') || '0'.repeat(localLength || 0),
+    name: c.name || iso2,
+    flag,
+  }
+}
+
+const countries = (Array.isArray(rawCountries) ? rawCountries : rawCountries.countries || [])
+  .map(normalizeCountry)
+  .filter((c) => c.iso2 && c.dial && c.dial !== '+' && c.localLength > 0)
+  .sort((a, b) => a.name.localeCompare(b.name))
+
+const defaultCountry = countries.find((c) => c.iso2 === 'MG') || countries[0]
+
+/* ===================== État ===================== */
 const api = import.meta.env.VITE_API_URL || ''
 const step = ref(1)
 const publication = ref({ active: true, message: '' })
@@ -24,16 +96,119 @@ const recoverySubmitting = ref(false)
 const recoveryCooldownSeconds = ref(0)
 const maxPhotos = 4
 
+const countryCode = ref(defaultCountry?.iso2 || '')
+const localPhone = ref('')
+const localPhoneFocused = ref(false)
+const dropdownOpen = ref(false)
+const phoneFieldRef = ref(null)
+const phoneInputRef = ref(null)
+
+const selectedCountry = computed(
+  () => countries.find((c) => c.iso2 === countryCode.value) || defaultCountry,
+)
+
+/* ===================== Helpers téléphone ===================== */
+function formatLocal(digits, groups) {
+  if (!digits) return ''
+  const parts = []
+  let i = 0
+  for (const size of groups) {
+    if (i >= digits.length) break
+    parts.push(digits.slice(i, i + size))
+    i += size
+  }
+  if (i < digits.length) parts.push(digits.slice(i))
+  return parts.join(' ')
+}
+
+function updateProfilePhone() {
+  const digits = localPhone.value.replace(/\D/g, '')
+  if (!digits) {
+    profile.value.telephone = ''
+    return
+  }
+  profile.value.telephone =
+    `${selectedCountry.value.dial} ${formatLocal(digits, selectedCountry.value.groups)}`
+}
+
+const localPhoneInput = computed({
+  get: () => {
+    if (localPhoneFocused.value) return localPhone.value
+    return formatLocal(localPhone.value, selectedCountry.value.groups)
+  },
+  set: (value) => {
+    let digits = String(value || '').replace(/\D/g, '')
+    digits = digits.replace(/^0+/, '')
+    localPhone.value = digits.slice(0, selectedCountry.value.localLength)
+    updateProfilePhone()
+  },
+})
+
+function onPhoneFocus() {
+  localPhoneFocused.value = true
+  dropdownOpen.value = false
+}
+
+function onPhoneBlur() {
+  localPhoneFocused.value = false
+}
+
+function toggleDropdown() {
+  if (user.value) return
+  dropdownOpen.value = !dropdownOpen.value
+  nextTick(() => {
+    if (!dropdownOpen.value && phoneInputRef.value) phoneInputRef.value.focus()
+  })
+}
+
+function selectCountry(c) {
+  countryCode.value = c.iso2
+  localPhone.value = localPhone.value.slice(0, c.localLength)
+  dropdownOpen.value = false
+  updateProfilePhone()
+}
+
+function handleOutsideClick(event) {
+  if (phoneFieldRef.value && !phoneFieldRef.value.contains(event.target)) {
+    dropdownOpen.value = false
+  }
+  // [NEW]
+  if (langFieldRef.value && !langFieldRef.value.contains(event.target)) {
+    langDropdownOpen.value = false
+  }
+}
+
+function parsePhone(fullPhone) {
+  if (!fullPhone) {
+    localPhone.value = ''
+    return
+  }
+  const digits = String(fullPhone).replace(/\D/g, '')
+  const sorted = [...countries].sort(
+    (a, b) => b.dial.replace(/\D/g, '').length - a.dial.replace(/\D/g, '').length,
+  )
+  for (const c of sorted) {
+    const dialDigits = c.dial.replace(/\D/g, '')
+    if (digits.startsWith(dialDigits) && digits.length > dialDigits.length) {
+      countryCode.value = c.iso2
+      localPhone.value = digits.slice(dialDigits.length, dialDigits.length + c.localLength)
+      return
+    }
+  }
+  countryCode.value = defaultCountry?.iso2 || ''
+  localPhone.value = digits.slice(0, defaultCountry?.localLength || 9)
+}
+
+/* ===================== Computeds UI ===================== */
 const remaining = computed(() => 5000 - texte.value.length)
 const currentStep = computed(() => Math.min(step.value, 3))
 const orderedPhotos = computed(() => [...photos.value].sort((a, b) => a.order - b.order))
-const photoSlots = computed(() => Array.from({ length: maxPhotos }, (_, index) => {
-  const order = index + 1
-  return {
-    order,
-    photo: orderedPhotos.value[index] || null,
-  }
-}))
+const photoSlots = computed(() =>
+  Array.from({ length: maxPhotos }, (_, index) => {
+    const order = index + 1
+    return { order, photo: orderedPhotos.value[index] || null }
+  }),
+)
 const formattedCooldown = computed(() => {
   const minutes = String(Math.floor(cooldownSeconds.value / 60)).padStart(2, '0')
   const seconds = String(cooldownSeconds.value % 60).padStart(2, '0')
@@ -44,25 +219,32 @@ const formattedRecoveryCooldown = computed(() => {
   const seconds = String(recoveryCooldownSeconds.value % 60).padStart(2, '0')
   return `${minutes}:${seconds}`
 })
+
 let cooldownTimer
 let recoveryCooldownTimer
 let toastTimer
 const recoveryCooldownStorageKey = 'qrcollect_recovery_cooldown'
 
+/* ===================== API / toast ===================== */
 function apiErrorMessage(detail, fallback = 'Une erreur est survenue.') {
   if (typeof detail === 'string' && detail.trim()) return detail
   if (Array.isArray(detail)) {
-    return detail.map((item) => {
-      if (typeof item === 'string') return item
-      if (!item || typeof item !== 'object') return ''
-      const location = Array.isArray(item.loc)
-        ? item.loc.filter((part) => part !== 'body' && part !== 'query').join('.')
-        : ''
-      const message = item.msg || item.message
-      if (message === 'Field required') return `Le champ ${location || 'demandé'} est obligatoire.`
-      if (message) return location ? `${location} : ${message}` : message
-      return location ? `Erreur sur le champ ${location}.` : ''
-    }).filter(Boolean).join(' ') || fallback
+    return (
+      detail
+        .map((item) => {
+          if (typeof item === 'string') return item
+          if (!item || typeof item !== 'object') return ''
+          const location = Array.isArray(item.loc)
+            ? item.loc.filter((part) => part !== 'body' && part !== 'query').join('.')
+            : ''
+          const message = item.msg || item.message
+          if (message === 'Field required') return `Le champ ${location || 'demandé'} est obligatoire.`
+          if (message) return location ? `${location} : ${message}` : message
+          return location ? `Erreur sur le champ ${location}.` : ''
+        })
+        .filter(Boolean)
+        .join(' ') || fallback
+    )
   }
   if (detail && typeof detail === 'object') {
     if (typeof detail.message === 'string') return detail.message
@@ -89,14 +271,13 @@ function setRecoveryCooldown(seconds, phone = recoveryPhone.value, persist = tru
   recoveryMode.value = false
   recoveryStep.value = 1
   recoveryCode.value = ''
-
   if (recoveryCooldownSeconds.value <= 0) return
   if (persist) {
     try {
-      localStorage.setItem(recoveryCooldownStorageKey, JSON.stringify({
-        phone,
-        expiresAt: Date.now() + recoveryCooldownSeconds.value * 1000,
-      }))
+      localStorage.setItem(
+        recoveryCooldownStorageKey,
+        JSON.stringify({ phone, expiresAt: Date.now() + recoveryCooldownSeconds.value * 1000 }),
+      )
     } catch (error) {
       console.error('Impossible de mémoriser le délai de récupération.', error)
     }
@@ -106,11 +287,7 @@ function setRecoveryCooldown(seconds, phone = recoveryPhone.value, persist = tru
     if (recoveryCooldownSeconds.value === 0) {
       clearInterval(recoveryCooldownTimer)
       recoveryCooldownTimer = null
-      try {
-        localStorage.removeItem(recoveryCooldownStorageKey)
-      } catch (error) {
-        console.error('Impossible de supprimer le délai de récupération mémorisé.', error)
-      }
+      try { localStorage.removeItem(recoveryCooldownStorageKey) } catch (error) { console.error(error) }
     }
   }, 1000)
 }
@@ -124,14 +301,14 @@ function restoreRecoveryCooldown() {
     else localStorage.removeItem(recoveryCooldownStorageKey)
   } catch (error) {
     localStorage.removeItem(recoveryCooldownStorageKey)
-    console.error('Impossible de restaurer le délai de récupération.', error)
+    console.error(error)
   }
 }
 
 async function request(path, options = {}) {
   const response = await fetch(`${api}${path}`, { credentials: 'include', ...options })
   let data = {}
-  try { data = await response.json() } catch (_) {}
+  try { data = await response.json() } catch (_) { }
   if (!response.ok) {
     const error = new Error(apiErrorMessage(data.detail))
     error.retryAfter = Number(
@@ -173,6 +350,10 @@ async function loadRegistrationSession() {
 
 function resetRegistration() {
   profile.value = { nom: '', prenoms: '', telephone: '' }
+  countryCode.value = defaultCountry?.iso2 || ''
+  localPhone.value = ''
+  localPhoneFocused.value = false
+  dropdownOpen.value = false
   user.value = null
   texte.value = ''
   rowVersion.value = null
@@ -189,6 +370,7 @@ function applyProfile(data) {
   }
   user.value = data
   profile.value = { nom: data.nom, prenoms: data.prenoms, telephone: data.telephone }
+  parsePhone(data.telephone)
   texte.value = data.content.texte
   rowVersion.value = data.content.rowVersion
   photos.value = data.content.photos
@@ -196,13 +378,8 @@ function applyProfile(data) {
 }
 
 async function loadAccountSession() {
-  try {
-    applyProfile(await request('/api/account/session'))
-  } catch (error) {
-    if (error.status !== 401) {
-      showToast(error.message, 'error')
-    }
-  }
+  try { applyProfile(await request('/api/account/session')) }
+  catch (error) { if (error.status !== 401) showToast(error.message, 'error') }
 }
 
 function startRecovery() {
@@ -226,7 +403,7 @@ function backToRegistration() {
 async function continueRecovery() {
   const phone = recoveryPhone.value.replace(/\D/g, '')
   if (phone.length < 6 || phone.length > 20) {
-    showToast('Saisissez un numéro de téléphone valide.', 'error')
+    showToast(t('toast.invalid_phone'), 'error')
     return
   }
   recoveryPhone.value = phone
@@ -237,14 +414,16 @@ async function continueRecovery() {
       body: JSON.stringify({ telephone: phone }),
     })
   } catch (error) {
-    if (error.code === 'account_recovery_locked') {
-      setRecoveryCooldown(error.retryAfter, phone)
+    if (error.code === 'account_recovery_locked') setRecoveryCooldown(error.retryAfter, phone)
+    if (error.code === 'phone_not_found' || error.status === 404) {
+      showToast(t('toast.phone_not_found'), 'error')
+      return
     }
     showToast(error.message, 'error')
     return
   }
   recoveryStep.value = 2
-  showToast('Votre demande a été envoyée à l’administration. Saisissez le code temporaire reçu.')
+  showToast(t('toast.recovery_requested'))
 }
 
 async function verifyRecoveryCode() {
@@ -260,10 +439,14 @@ async function verifyRecoveryCode() {
     recoveryMode.value = false
     recoveryCode.value = ''
     applyProfile(data)
-    showToast('Accès vérifié. Vous pouvez modifier vos informations et votre contenu.', 'success')
+    showToast(t('toast.recovery_success'), 'success')
   } catch (error) {
-    if (error.code === 'account_recovery_locked') {
-      setRecoveryCooldown(error.retryAfter, recoveryPhone.value)
+    if (error.code === 'account_recovery_locked') setRecoveryCooldown(error.retryAfter, recoveryPhone.value)
+    if (error.code === 'phone_not_found' || error.status === 404) {
+      recoveryStep.value = 1
+      recoveryCode.value = ''
+      showToast(t('toast.phone_not_found'), 'error')
+      return
     }
     showToast(error.message, 'error')
   } finally {
@@ -327,7 +510,7 @@ async function saveText() {
       body: JSON.stringify({ texte: texte.value, row_version: rowVersion.value }),
     })
     rowVersion.value = saved.rowVersion
-    notice.value = 'Texte enregistré.'
+    notice.value = t('toast.text_saved')
   } catch (error) { notice.value = error.message }
 }
 
@@ -335,7 +518,7 @@ async function uploadPhoto(event) {
   const file = event.target.files?.[0]
   if (!file || !user.value) return
   if (photos.value.length >= maxPhotos) {
-    notice.value = 'Vous pouvez enregistrer quatre photos au maximum.'
+    notice.value = t('toast.max_photos')
     return
   }
   const occupiedOrders = new Set([
@@ -346,7 +529,7 @@ async function uploadPhoto(event) {
   ])
   const order = photoSlots.value.find((slot) => !occupiedOrders.has(slot.order))?.order
   if (!order) {
-    notice.value = 'Les quatre emplacements photo sont déjà utilisés.'
+    notice.value = t('toast.slots_used')
     event.target.value = ''
     return
   }
@@ -360,7 +543,9 @@ async function uploadPhoto(event) {
       xhr.open('POST', `${api}/api/photos/upload?order=${order}&idempotence_key=${encodeURIComponent(key)}`)
       xhr.withCredentials = true
       xhr.upload.onprogress = (progress) => {
-        uploading.value[order] = progress.lengthComputable ? Math.round(progress.loaded / progress.total * 100) : 0
+        uploading.value[order] = progress.lengthComputable
+          ? Math.round((progress.loaded / progress.total) * 100)
+          : 0
       }
       xhr.onload = () => {
         if (xhr.status >= 200 && xhr.status < 300) resolve(JSON.parse(xhr.responseText))
@@ -429,61 +614,79 @@ onMounted(() => {
   loadStatus()
   loadRegistrationSession()
   loadAccountSession()
+  document.addEventListener('mousedown', handleOutsideClick)
 })
 onBeforeUnmount(() => {
   if (cooldownTimer) clearInterval(cooldownTimer)
   if (recoveryCooldownTimer) clearInterval(recoveryCooldownTimer)
   if (toastTimer) clearTimeout(toastTimer)
+  document.removeEventListener('mousedown', handleOutsideClick)
 })
 </script>
 
 <template>
   <main class="collect-shell">
-    <div class="brand"><span class="brand-mark">QC</span><b>QR COLLECT</b></div>
+    <div class="brand">
+      <span class="brand-mark">QC</span>
+      <b>{{ t('app.brand') }}</b>
+      <div ref="langFieldRef" class="lang-select">
+        <button type="button" class="lang-trigger" :aria-expanded="langDropdownOpen" :aria-label="t('lang.label')"
+          aria-haspopup="listbox" @click.prevent="toggleLangDropdown">
+          <span :class="`fi fi-${langFlag(lang)}`" class="flag"></span>
+          <span class="lang-code">{{ langLabel(lang) }}</span>
+          <span class="chevron" aria-hidden="true">▾</span>
+        </button>
+
+        <div v-if="langDropdownOpen" class="lang-dropdown" role="listbox">
+          <button v-for="code in supported" :key="code" type="button" role="option" class="lang-option"
+            :class="{ active: code === lang }" :aria-selected="code === lang" @click="selectLanguage(code)">
+            <span :class="`fi fi-${langFlag(code)}`" class="flag"></span>
+            <span class="lang-code">{{ langLabel(code) }}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
     <section v-if="!publication.active" class="closed-card">
       <div class="closed-icon">!</div>
-      <h1>Application fermée</h1>
-      <p>{{ publication.message || 'Les inscriptions sont temporairement interrompues.' }}</p>
+      <h1>{{ t('closed.title') }}</h1>
+      <p>{{ publication.message || t('closed.muted') }}</p>
     </section>
 
     <section v-else class="collect-card">
       <template v-if="recoveryMode">
         <div class="panel recovery-panel">
-          <p class="eyebrow">ACCÈS AU COMPTE</p>
+          <p class="eyebrow">{{ t('recovery.eyebrow') }}</p>
           <template v-if="recoveryStep === 1">
-            <h1>Déjà inscrit ?</h1>
-            <p class="muted">Saisissez le numéro associé à votre inscription.</p>
+            <h1>{{ t('recovery.title') }}</h1>
+            <p class="muted">{{ t('recovery.muted') }}</p>
             <form @submit.prevent="continueRecovery">
               <label class="full-field">
-                Téléphone
+                {{ t('recovery.phone') }}
                 <input v-model.trim="recoveryPhone" type="tel" autocomplete="tel" placeholder="+261 34 00 000 00" />
               </label>
               <div class="recovery-actions">
-                <button type="button" class="ghost" @click="backToRegistration">Retour</button>
-                <button type="submit" class="primary">Continuer</button>
+                <button type="button" class="ghost" @click="backToRegistration">{{ t('recovery.back') }}</button>
+                <button type="submit" class="primary">{{ t('recovery.continue') }}</button>
               </div>
             </form>
           </template>
           <template v-else>
-            <h1>Vérifier votre accès</h1>
-            <p class="muted">Saisissez le code temporaire remis après vérification de votre identité.</p>
+            <h1>{{ t('recovery.verify_title') }}</h1>
+            <p class="muted">{{ t('recovery.verify_muted') }}</p>
             <form @submit.prevent="verifyRecoveryCode">
               <label class="full-field">
-                Code de récupération
-                <input
-                  v-model.trim="recoveryCode"
-                  type="text"
-                  inputmode="numeric"
-                  autocomplete="one-time-code"
-                  maxlength="6"
-                  pattern="[0-9]{6}"
-                  placeholder="000000"
-                />
+                {{ t('recovery.code') }}
+                <input v-model.trim="recoveryCode" type="text" inputmode="numeric" autocomplete="one-time-code"
+                  maxlength="6" pattern="[0-9]{6}" placeholder="000000" />
               </label>
               <div class="recovery-actions">
-                <button type="button" class="ghost" :disabled="recoverySubmitting" @click="recoveryStep = 1; notice = ''">Retour</button>
+                <button type="button" class="ghost" :disabled="recoverySubmitting"
+                  @click="recoveryStep = 1; notice = ''">
+                  {{ t('recovery.back') }}
+                </button>
                 <button type="submit" class="primary" :disabled="!recoveryCode || recoverySubmitting">
-                  {{ recoverySubmitting ? 'Vérification…' : 'Continuer' }}
+                  {{ recoverySubmitting ? t('recovery.verifying') : t('recovery.continue') }}
                 </button>
               </div>
             </form>
@@ -491,119 +694,160 @@ onBeforeUnmount(() => {
         </div>
       </template>
       <template v-else>
-      <div class="steps">
-        <div :class="{ active: currentStep >= 1, done: currentStep > 1 }"><span>1</span><small>Profil</small></div>
-        <div :class="{ active: currentStep >= 2, done: currentStep > 2 }"><span>2</span><small>Contenu</small></div>
-        <div :class="{ active: currentStep >= 3, done: currentStep > 3 }"><span>3</span><small>Aperçu</small></div>
-      </div>
-
-      <div v-if="notice" class="notice">{{ notice }}</div>
-      <div v-if="step === 1 && cooldownSeconds > 0" class="notice">
-        Vous pourrez ajouter un nouveau profil dans {{ formattedCooldown }}.
-      </div>
-      <div v-if="step === 1 && recoveryCooldownSeconds > 0" class="notice">
-        L’accès « Déjà inscrit » sera de nouveau disponible dans {{ formattedRecoveryCooldown }}.
-      </div>
-
-      <div v-if="step === 1" class="panel">
-        <p class="eyebrow">ÉTAPE 1 SUR 3</p>
-        <h1>Vos informations</h1>
-        <p class="muted">Veuillez remplir les champs suivants.</p>
-        <div class="field-grid">
-          <label>Nom<input v-model.trim="profile.nom" maxlength="100" placeholder="Votre nom" /></label>
-          <label>Prénoms<input v-model.trim="profile.prenoms" maxlength="150" placeholder="Vos prénoms" /></label>
-          <label>Téléphone<input v-model.trim="profile.telephone" type="tel" placeholder="+261 34 00 000 00" :readonly="!!user" /></label>
+        <div class="steps">
+          <div :class="{ active: currentStep >= 1, done: currentStep > 1 }"><span>1</span><small>{{ t('steps.profile')
+              }}</small></div>
+          <div :class="{ active: currentStep >= 2, done: currentStep > 2 }"><span>2</span><small>{{ t('steps.content')
+              }}</small></div>
+          <div :class="{ active: currentStep >= 3, done: currentStep > 3 }"><span>3</span><small>{{ t('steps.preview')
+              }}</small></div>
         </div>
-        <div class="profile-actions">
-          <button
-            class="primary"
-            :disabled="!profile.nom || !profile.prenoms || !profile.telephone || !sessionReady || submittingProfile || (!user && cooldownSeconds > 0)"
-            @click="continueFromProfile"
-          >
-            {{ !user && cooldownSeconds > 0 ? `CONFIRMER · ${formattedCooldown}` : user ? 'Enregistrer les modifications' : 'Continuer' }}
-          </button>
-          <button
-            type="button"
-            class="secondary"
-            :disabled="recoveryCooldownSeconds > 0"
-            @click="startRecovery"
-          >
-            {{ recoveryCooldownSeconds > 0 ? `Déjà inscrit · ${formattedRecoveryCooldown}` : 'Déjà inscrit' }}
-          </button>
-        </div>
-      </div>
 
-      <div v-else-if="step === 2" class="panel">
-        <p class="eyebrow">ÉTAPE 2 SUR 3</p>
-        <h1>Votre message</h1>
-        <label class="full-field">
-          <span>Votre texte <b>{{ texte.length }} / 5000</b></span>
-          <textarea v-model="texte" maxlength="5000" rows="7" placeholder="Rédigez votre texte ici..."></textarea>
-        </label>
-        <button class="secondary" @click="saveText">Enregistrer le texte</button>
-
-        <div class="photo-head">
-          <div><h2>Photos</h2><p>Vous pouvez ajouter jusqu’à 4 photos · 5 Mo chacune</p></div>
-          <label class="upload-button" v-if="photos.length < maxPhotos">
-            + Ajouter
-            <input type="file" accept="image/jpeg,image/png,image/webp" @click="($event) => $event.target.value = ''" @change="uploadPhoto" />
-          </label>
+        <div v-if="notice" class="notice">{{ notice }}</div>
+        <div v-if="step === 1 && cooldownSeconds > 0" class="notice">
+          {{ t('notice.new_profile_cooldown', { time: formattedCooldown }) }}
         </div>
-        <div class="photo-grid">
-          <div v-for="slot in photoSlots" :key="slot.order" :class="slot.photo ? 'photo-item' : 'photo-empty'">
-            <template v-if="slot.photo">
-              <img :src="slot.photo.thumbnail?.startsWith('http') ? slot.photo.thumbnail : `${api}${slot.photo.thumbnail}`" :alt="slot.photo.name" />
-              <button type="button" @click="removePhoto(slot.photo)" aria-label="Supprimer">×</button>
-            </template>
-            <template v-else>PHOTO {{ slot.order }}</template>
+        <div v-if="step === 1 && recoveryCooldownSeconds > 0" class="notice">
+          {{ t('notice.recovery_cooldown', { time: formattedRecoveryCooldown }) }}
+        </div>
+
+        <div v-if="step === 1" class="panel">
+          <p class="eyebrow">{{ t('step1.eyebrow') }}</p>
+          <h1>{{ t('step1.title') }}</h1>
+          <p class="muted">{{ t('step1.muted') }}</p>
+          <div class="field-grid">
+            <label>
+              {{ t('field.nom') }}
+              <input v-model.trim="profile.nom" maxlength="100" :placeholder="t('field.nom.placeholder')" />
+            </label>
+            <label>
+              {{ t('field.prenoms') }}
+              <input v-model.trim="profile.prenoms" maxlength="150" :placeholder="t('field.prenoms.placeholder')" />
+            </label>
+
+            <label for="phone-number-input">
+              {{ t('field.telephone') }}
+              <span ref="phoneFieldRef" class="phone-field" @keydown.escape="dropdownOpen = false">
+                <button type="button" class="phone-prefix" :disabled="!!user" :aria-expanded="dropdownOpen"
+                  aria-haspopup="listbox" @click.prevent="toggleDropdown">
+                  <span :class="`fi fi-${selectedCountry.iso2.toLowerCase()}`" class="flag"></span>
+                  <span class="iso">{{ selectedCountry.iso2 }}</span>
+                  <span class="dial">{{ selectedCountry.dial }}</span>
+                  <span class="chevron" aria-hidden="true">▾</span>
+                </button>
+
+                <input id="phone-number-input" ref="phoneInputRef" v-model="localPhoneInput" type="tel"
+                  inputmode="numeric" autocomplete="tel-national"
+                  :maxlength="localPhoneFocused ? selectedCountry.localLength : null"
+                  :placeholder="selectedCountry.placeholder" :readonly="!!user" @focus="onPhoneFocus"
+                  @blur="onPhoneBlur" />
+
+                <div v-if="dropdownOpen" class="phone-dropdown" role="listbox">
+                  <button v-for="c in countries" :key="c.iso2" type="button" role="option" class="phone-option"
+                    :class="{ active: c.iso2 === countryCode }" :aria-selected="c.iso2 === countryCode"
+                    @click="selectCountry(c)">
+                    <span :class="`fi fi-${c.iso2.toLowerCase()}`" class="flag"></span>
+                    <span class="iso">{{ c.iso2 }}</span>
+                    <span class="dial">{{ c.dial }}</span>
+                    <span class="name">{{ c.name }}</span>
+                  </button>
+                </div>
+              </span>
+            </label>
+          </div>
+          <div class="profile-actions">
+            <button class="primary"
+              :disabled="!profile.nom || !profile.prenoms || !profile.telephone || !sessionReady || submittingProfile || (!user && cooldownSeconds > 0)"
+              @click="continueFromProfile">
+              {{ !user && cooldownSeconds > 0
+                ? `${t('button.confirm')} · ${formattedCooldown}`
+                : user ? t('button.save_changes') : t('button.continue') }}
+            </button>
+            <button type="button" class="secondary" :disabled="recoveryCooldownSeconds > 0" @click="startRecovery">
+              {{ recoveryCooldownSeconds > 0
+                ? `${t('button.already_registered')} · ${formattedRecoveryCooldown}`
+                : t('button.already_registered') }}
+            </button>
           </div>
         </div>
-        <div v-for="(progress, order) in uploading" :key="order" v-show="progress < 100" class="progress-row">
-          <span>Photo {{ order }}</span><div><i :style="{ width: `${progress}%` }"></i></div><b>{{ progress }}%</b>
-        </div>
-        <div class="actions">
-          <button class="ghost" @click="step = 1">Retour</button>
-          <button class="primary" @click="loadPreview">Aperçu</button>
-        </div>
-      </div>
 
-      <div v-else-if="step === 3" class="panel preview-panel">
-        <p class="eyebrow">DERNIÈRE ÉTAPE</p>
-        <h1>Vérifiez votre contribution</h1>
-        <div class="preview-info">
-          <div><small>ID</small><b>{{ user.code }}</b></div>
-          <div><small>Nom complet</small><b>{{ user.nom }} {{ user.prenoms }}</b></div>
-          <div><small>Téléphone</small><b>{{ user.telephone }}</b></div>
-        </div>
-        <div class="preview-text"><small>Votre texte</small><p>{{ texte }}</p></div>
-        <div class="photo-grid preview">
-          <img v-for="photo in orderedPhotos" :key="photo.name" :src="photo.url" :alt="photo.name" />
-        </div>
-        <div class="actions">
-          <button class="ghost" @click="step = 2">Modifier</button>
-          <button class="primary" @click="validate">Valider et quitter</button>
-        </div>
-      </div>
+        <div v-else-if="step === 2" class="panel">
+          <p class="eyebrow">{{ t('step2.eyebrow') }}</p>
+          <h1>{{ t('step2.title') }}</h1>
+          <label class="full-field">
+            <span>{{ t('step2.text_label') }} <b>{{ texte.length }} / 5000</b></span>
+            <textarea v-model="texte" maxlength="5000" rows="7" :placeholder="t('step2.text_placeholder')"></textarea>
+          </label>
+          <button class="secondary" @click="saveText">{{ t('step2.save_text') }}</button>
 
-      <div v-else class="panel success-panel">
-        <div class="success-icon">✓</div>
-        <p class="eyebrow">VALIDATION CONFIRMÉE</p>
-        <h1>Merci pour votre contribution</h1>
-        <p>Votre contenu a été enregistré avec succès.</p>
-        <button class="secondary" :disabled="returningToRegistration" @click="returnToRegistration">
-          {{ returningToRegistration ? 'Confirmation…' : 'Retour vers l’étape 1' }}
-        </button>
-      </div>
+          <div class="photo-head">
+            <div>
+              <h2>{{ t('step2.photos_title') }}</h2>
+              <p>{{ t('step2.photos_muted') }}</p>
+            </div>
+            <label class="upload-button" v-if="photos.length < maxPhotos">
+              {{ t('step2.add_photo') }}
+              <input type="file" accept="image/jpeg,image/png,image/webp"
+                @click="($event) => ($event.target.value = '')" @change="uploadPhoto" />
+            </label>
+          </div>
+          <div class="photo-grid">
+            <div v-for="slot in photoSlots" :key="slot.order" :class="slot.photo ? 'photo-item' : 'photo-empty'">
+              <template v-if="slot.photo">
+                <img
+                  :src="slot.photo.thumbnail?.startsWith('http') ? slot.photo.thumbnail : `${api}${slot.photo.thumbnail}`"
+                  :alt="slot.photo.name" />
+                <button type="button" :aria-label="t('aria.delete_photo')" @click="removePhoto(slot.photo)">×</button>
+              </template>
+              <template v-else>{{ t('step2.photo_placeholder', { n: slot.order }) }}</template>
+            </div>
+          </div>
+          <div v-for="(progress, order) in uploading" :key="order" v-show="progress < 100" class="progress-row">
+            <span>Photo {{ order }}</span>
+            <div><i :style="{ width: `${progress}%` }"></i></div><b>{{ progress }}%</b>
+          </div>
+          <div class="actions">
+            <button class="ghost" @click="step = 1">{{ t('step2.back') }}</button>
+            <button class="primary" @click="loadPreview">{{ t('step2.preview') }}</button>
+          </div>
+        </div>
+
+        <div v-else-if="step === 3" class="panel preview-panel">
+          <p class="eyebrow">{{ t('step3.eyebrow') }}</p>
+          <h1>{{ t('step3.title') }}</h1>
+          <div class="preview-info">
+            <div><small>{{ t('step3.id') }}</small><b>{{ user.code }}</b></div>
+            <div><small>{{ t('step3.full_name') }}</small><b>{{ user.nom }} {{ user.prenoms }}</b></div>
+            <div><small>{{ t('step3.phone') }}</small><b>{{ user.telephone }}</b></div>
+          </div>
+          <div class="preview-text"><small>{{ t('step3.your_text') }}</small>
+            <p>{{ texte }}</p>
+          </div>
+          <div class="photo-grid preview">
+            <img v-for="photo in orderedPhotos" :key="photo.name" :src="photo.url" :alt="photo.name" />
+          </div>
+          <div class="actions">
+            <button class="ghost" @click="step = 2">{{ t('step3.edit') }}</button>
+            <button class="primary" @click="validate">{{ t('step3.validate') }}</button>
+          </div>
+        </div>
+
+        <div v-else class="panel success-panel">
+          <div class="success-icon">✓</div>
+          <p class="eyebrow">{{ t('success.eyebrow') }}</p>
+          <h1>{{ t('success.title') }}</h1>
+          <p>{{ t('success.muted') }}</p>
+          <button class="secondary" :disabled="returningToRegistration" @click="returnToRegistration">
+            {{ returningToRegistration ? t('success.returning') : t('success.back') }}
+          </button>
+        </div>
       </template>
     </section>
-    <div
-      v-if="toast"
-      :class="['collect-toast', toast.type]"
-      :role="toast.type === 'error' ? 'alert' : 'status'"
-      aria-live="polite"
-    >
+
+    <div v-if="toast" :class="['collect-toast', toast.type]" :role="toast.type === 'error' ? 'alert' : 'status'"
+      aria-live="polite">
       <span>{{ toast.message }}</span>
-      <button type="button" aria-label="Fermer la notification" @click="dismissToast">×</button>
+      <button type="button" :aria-label="t('aria.close_toast')" @click="dismissToast">×</button>
     </div>
   </main>
 </template>

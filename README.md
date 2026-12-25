@@ -173,3 +173,14 @@ git branch
 git add .
 git commit -m "Version ..."
 git push origin collect
+
+Ajouter une nouvelle langue plus tard
+Il suffit de compléter LANG_META dans Collect.vue :
+
+js
+const LANG_META = {
+  fr: { label: 'FR', flag: 'fr' },
+  en: { label: 'EN', flag: 'gb' },
+  mg: { label: 'MG', flag: 'mg' },
+  es: { label: 'ES', flag: 'es' },   // [NEW]
+}

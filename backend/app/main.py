@@ -51,6 +51,7 @@ from .security import (
     validate_admin_token,
 )
 
+logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 Base.metadata.create_all(bind=engine)
@@ -80,15 +81,22 @@ ALLOWED_THEMES = ("green", "light", "dark", "midnight", "black", "floral")
 MAX_PHOTOS_PER_CONTENT = 4
 
 
+# ============================================================================
+# MIGRATIONS DE SCHÉMA (idempotentes, exécutées à l'import)
+# ============================================================================
 def ensure_recycle_schema():
     with engine.begin() as connection:
+        inspector = inspect(connection)
+        if not inspector.has_table(User.__tablename__):
+            return
         columns = {
             column["name"].upper()
-            for column in inspect(connection).get_columns(User.__tablename__)
+            for column in inspector.get_columns(User.__tablename__)
         }
         missing = {"IS_DELETED", "DELETED_AT"} - columns
-
-        if missing and engine.dialect.name == "sqlite":
+        if not missing:
+            return
+        if engine.dialect.name == "sqlite":
             if "IS_DELETED" in missing:
                 connection.exec_driver_sql(
                     "ALTER TABLE UTILISATEURS "
@@ -100,12 +108,10 @@ def ensure_recycle_schema():
                     "ALTER TABLE UTILISATEURS ADD COLUMN DELETED_AT DATETIME NULL"
                 )
                 missing.remove("DELETED_AT")
-
         if missing:
-            missing_columns = ", ".join(sorted(missing))
-            raise RuntimeError(
-                "La base doit être mise à jour avant le démarrage de QR COLLECT. "
-                f"Exécutez database/MIGRATION_RECYCLE.sql; colonnes manquantes : {missing_columns}."
+            logger.error(
+                "ensure_recycle_schema: colonnes manquantes non migrées : %s",
+                sorted(missing),
             )
 
 
@@ -114,7 +120,6 @@ def ensure_theme_schema(database_engine=engine):
         inspector = inspect(connection)
         if not inspector.has_table(AppConfiguration.__tablename__):
             return
-
         if database_engine.dialect.name == "sqlite":
             result = connection.exec_driver_sql(
                 "SELECT sql FROM sqlite_master "
@@ -122,13 +127,13 @@ def ensure_theme_schema(database_engine=engine):
             ).scalar_one_or_none() or ""
             if all(f"'{theme}'" in result for theme in ALLOWED_THEMES):
                 return
-
             old_table = "QC_APP_CONFIG_OLD"
             if inspector.has_table(old_table):
-                raise RuntimeError(
-                    f"La migration de {AppConfiguration.__tablename__} "
-                    f"est déjà en cours; la table {old_table} existe."
+                logger.error(
+                    "ensure_theme_schema: table %s déjà présente, migration ignorée",
+                    old_table,
                 )
+                return
             connection.exec_driver_sql(
                 "ALTER TABLE QC_APP_CONFIG RENAME TO QC_APP_CONFIG_OLD"
             )
@@ -139,16 +144,15 @@ def ensure_theme_schema(database_engine=engine):
             )
             connection.exec_driver_sql("DROP TABLE QC_APP_CONFIG_OLD")
             return
-
         if database_engine.dialect.name == "mssql":
             constraints = inspector.get_check_constraints(
                 AppConfiguration.__tablename__
             )
             theme_constraint = next(
                 (
-                    constraint
-                    for constraint in constraints
-                    if constraint["name"] == "CK_QC_APP_CONFIG_THEME"
+                    c
+                    for c in constraints
+                    if c["name"] == "CK_QC_APP_CONFIG_THEME"
                 ),
                 None,
             )
@@ -173,18 +177,13 @@ def ensure_theme_schema(database_engine=engine):
 def ensure_photo_order_schema(database_engine=engine):
     if database_engine.dialect.name != "mssql":
         return
-
     with database_engine.begin() as connection:
         inspector = inspect(connection)
         if not inspector.has_table(Photo.__tablename__):
             return
         constraints = inspector.get_check_constraints(Photo.__tablename__)
         order_constraint = next(
-            (
-                constraint
-                for constraint in constraints
-                if constraint["name"] == "CK_PHOTOS_ORDRE"
-            ),
+            (c for c in constraints if c["name"] == "CK_PHOTOS_ORDRE"),
             None,
         )
         if order_constraint:
@@ -237,15 +236,159 @@ def ensure_account_recovery_schema(database_engine=engine):
                 )
 
 
-ensure_recycle_schema()
-ensure_theme_schema()
-ensure_photo_order_schema()
-ensure_account_recovery_schema()
+def ensure_row_version_schema(database_engine=engine):
+    """Ajoute ROW_VERSION sur UTILISATEURS et CONTENUS si absent."""
+    migrations = [
+        ("UTILISATEURS", "ROW_VERSION", "INTEGER NOT NULL DEFAULT 1"),
+        ("CONTENUS", "ROW_VERSION", "INTEGER NOT NULL DEFAULT 1"),
+    ]
+    with database_engine.begin() as connection:
+        inspector = inspect(connection)
+        for table, column, sql_type in migrations:
+            if not inspector.has_table(table):
+                continue
+            columns = {
+                c["name"].upper() for c in inspector.get_columns(table)
+            }
+            if column in columns:
+                continue
+            if database_engine.dialect.name == "sqlite":
+                connection.exec_driver_sql(
+                    f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"
+                )
+            elif database_engine.dialect.name == "mssql":
+                connection.exec_driver_sql(
+                    f"ALTER TABLE dbo.{table} ADD {column} {sql_type}"
+                )
+
+
+def ensure_photo_idempotence_schema(database_engine=engine):
+    """Ajoute IDEMPOTENCE_KEY sur PHOTOS si absent."""
+    with database_engine.begin() as connection:
+        inspector = inspect(connection)
+        table = Photo.__tablename__
+        if not inspector.has_table(table):
+            return
+        columns = {c["name"].upper() for c in inspector.get_columns(table)}
+        if "IDEMPOTENCE_KEY" in columns:
+            return
+        if database_engine.dialect.name == "sqlite":
+            connection.exec_driver_sql(
+                f"ALTER TABLE {table} ADD COLUMN IDEMPOTENCE_KEY VARCHAR(100) NULL"
+            )
+        elif database_engine.dialect.name == "mssql":
+            connection.exec_driver_sql(
+                f"ALTER TABLE dbo.{table} ADD IDEMPOTENCE_KEY VARCHAR(100) NULL"
+            )
+
+
+def ensure_publication_schema(database_engine=engine):
+    """Ajoute DATE_PUBLICATION et DATE_ARRET sur PUBLICATION si absent."""
+    with database_engine.begin() as connection:
+        inspector = inspect(connection)
+        table = Publication.__tablename__
+        if not inspector.has_table(table):
+            return
+        columns = {c["name"].upper() for c in inspector.get_columns(table)}
+        for column in ("DATE_PUBLICATION", "DATE_ARRET"):
+            if column in columns:
+                continue
+            if database_engine.dialect.name == "sqlite":
+                connection.exec_driver_sql(
+                    f"ALTER TABLE {table} ADD COLUMN {column} DATETIME NULL"
+                )
+            elif database_engine.dialect.name == "mssql":
+                connection.exec_driver_sql(
+                    f"ALTER TABLE dbo.{table} ADD {column} DATETIME NULL"
+                )
+
+
+def ensure_account_session_schema(database_engine=engine):
+    """Vérifie que AccountAccessSession a bien toutes ses colonnes."""
+    with database_engine.begin() as connection:
+        inspector = inspect(connection)
+        table = AccountAccessSession.__tablename__
+        if not inspector.has_table(table):
+            return
+        columns = {c["name"].upper() for c in inspector.get_columns(table)}
+        required = {"ID_USER", "TOKEN_HASH", "DATE_CREATION", "DATE_EXPIRATION", "ACTIVE"}
+        missing = required - columns
+        if missing:
+            logger.error(
+                "ensure_account_session_schema: colonnes manquantes sur %s : %s",
+                table,
+                sorted(missing),
+            )
+
+
+def ensure_device_session_schema(database_engine=engine):
+    """Vérifie que DeviceSession a bien toutes ses colonnes."""
+    with database_engine.begin() as connection:
+        inspector = inspect(connection)
+        table = DeviceSession.__tablename__
+        if not inspector.has_table(table):
+            return
+        columns = {c["name"].upper() for c in inspector.get_columns(table)}
+        required = {
+            "TOKEN_HASH",
+            "DATE_CREATION",
+            "ACTIVE",
+            "DATE_DERNIERE_INSCRIPTION",
+            "DATE_PROCHAINE_INSCRIPTION",
+        }
+        missing = required - columns
+        if missing:
+            logger.error(
+                "ensure_device_session_schema: colonnes manquantes sur %s : %s",
+                table,
+                sorted(missing),
+            )
+
+
+# ---------------------------------------------------------------------------
+# Exécution de toutes les migrations au démarrage
+# ---------------------------------------------------------------------------
+def run_all_migrations():
+    steps = [
+        ("ensure_recycle_schema", ensure_recycle_schema),
+        ("ensure_theme_schema", ensure_theme_schema),
+        ("ensure_photo_order_schema", ensure_photo_order_schema),
+        ("ensure_account_recovery_schema", ensure_account_recovery_schema),
+        ("ensure_row_version_schema", ensure_row_version_schema),
+        ("ensure_photo_idempotence_schema", ensure_photo_idempotence_schema),
+        ("ensure_publication_schema", ensure_publication_schema),
+        ("ensure_account_session_schema", ensure_account_session_schema),
+        ("ensure_device_session_schema", ensure_device_session_schema),
+    ]
+    for name, fn in steps:
+        try:
+            fn()
+            logger.info("Migration %s : OK", name)
+        except Exception:
+            logger.exception("Migration %s : ÉCHEC", name)
+            raise
+
+
+run_all_migrations()
+
 ORIGINALS.mkdir(parents=True, exist_ok=True)
 THUMBNAILS.mkdir(parents=True, exist_ok=True)
 RECYCLE_ROOT.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="QR COLLECT API", version="1.0.0")
+# ---------------------------------------------------------------------------
+# Documentation interactive : active en développement, désactivée en production.
+# Définir ENV=production dans l'environnement du serveur pour la masquer.
+# ---------------------------------------------------------------------------
+ENVIRONMENT = os.getenv("ENV", "development").strip().lower()
+IS_PRODUCTION = ENVIRONMENT == "production"
+
+app = FastAPI(
+    title="QR COLLECT API",
+    version="1.0.0",
+    docs_url=None if IS_PRODUCTION else "/docs",
+    redoc_url=None if IS_PRODUCTION else "/redoc",
+    openapi_url=None if IS_PRODUCTION else "/openapi.json",
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=sorted(ALLOWED_ORIGINS),
@@ -332,7 +475,9 @@ def create_account_session(db: Session, user: User, now: datetime) -> str:
 
 
 def set_account_session_cookie(response: Response, request: Request, token: str):
-    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+    forwarded_proto = (
+        request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+    )
     response.set_cookie(
         key=ACCOUNT_SESSION_COOKIE,
         value=token,
@@ -403,13 +548,13 @@ def require_device_session(db: Session, request: Request) -> DeviceSession:
                 "message": "Rechargez la page pour démarrer une session d’inscription.",
             },
         )
-
     device_session = (
         db.query(DeviceSession)
         .filter(
             DeviceSession.TOKEN_HASH == hash_device_token(token),
             DeviceSession.ACTIVE.is_(True),
-            DeviceSession.DATE_CREATION >= utc_now() - timedelta(seconds=DEVICE_SESSION_TTL_SECONDS),
+            DeviceSession.DATE_CREATION
+            >= utc_now() - timedelta(seconds=DEVICE_SESSION_TTL_SECONDS),
         )
         .first()
     )
@@ -425,7 +570,9 @@ def require_device_session(db: Session, request: Request) -> DeviceSession:
 
 
 def set_device_session_cookie(response: Response, request: Request, token: str):
-    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+    forwarded_proto = (
+        request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+    )
     response.set_cookie(
         key=DEVICE_SESSION_COOKIE,
         value=token,
@@ -456,7 +603,6 @@ def _plan_recycle_file_moves(user_id: int, photos: list[Photo], restoring: bool)
             status_code=409,
             detail="Un dossier de corbeille existe déjà pour cette inscription.",
         )
-
     source_root = recycle_user / "originals" if restoring else ORIGINALS
     destination_root = ORIGINALS if restoring else recycle_user / "originals"
     thumbnail_source_root = recycle_user / "thumbnails" if restoring else THUMBNAILS
@@ -464,7 +610,6 @@ def _plan_recycle_file_moves(user_id: int, photos: list[Photo], restoring: bool)
     moves = []
     photo_paths = {}
     destinations = set()
-
     for photo in photos:
         original = Path(photo.CHEMIN_FICHIER).resolve()
         if not _is_within(original, source_root):
@@ -477,7 +622,6 @@ def _plan_recycle_file_moves(user_id: int, photos: list[Photo], restoring: bool)
                 status_code=409,
                 detail="Une photo est introuvable; l’inscription n’a pas été modifiée.",
             )
-
         destination = destination_root / original.name
         if destination.exists() or str(destination).casefold() in destinations:
             raise HTTPException(
@@ -487,7 +631,6 @@ def _plan_recycle_file_moves(user_id: int, photos: list[Photo], restoring: bool)
         destinations.add(str(destination).casefold())
         moves.append((original, destination))
         photo_paths[photo.ID_PHOTO] = str(destination)
-
         thumbnail_name = f"{original.stem}_thumb{original.suffix}"
         thumbnail = thumbnail_source_root / thumbnail_name
         if thumbnail.exists():
@@ -507,7 +650,6 @@ def _plan_recycle_file_moves(user_id: int, photos: list[Photo], restoring: bool)
                 )
             destinations.add(str(thumbnail_destination).casefold())
             moves.append((thumbnail, thumbnail_destination))
-
     return moves, photo_paths, recycle_user
 
 
@@ -516,7 +658,6 @@ def _move_file(source: Path, destination: Path):
         raise FileNotFoundError(f"Fichier source introuvable : {source.name}")
     if destination.exists():
         raise FileExistsError(f"Le fichier destination existe déjà : {destination.name}")
-
     destination.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.rename(source, destination)
@@ -524,7 +665,6 @@ def _move_file(source: Path, destination: Path):
     except OSError as error:
         if error.errno != errno.EXDEV:
             raise
-
     temporary = destination.with_name(
         f".{destination.name}.{secrets.token_hex(8)}.tmp"
     )
@@ -554,9 +694,13 @@ def _rollback_file_moves(moved: list[tuple[Path, Path]]):
     for source, destination in reversed(moved):
         try:
             if source.exists():
-                raise FileExistsError(f"Le chemin de restauration existe déjà : {source.name}")
+                raise FileExistsError(
+                    f"Le chemin de restauration existe déjà : {source.name}"
+                )
             if not destination.is_file():
-                raise FileNotFoundError(f"Fichier déplacé introuvable : {destination.name}")
+                raise FileNotFoundError(
+                    f"Fichier déplacé introuvable : {destination.name}"
+                )
             _move_file(destination, source)
         except OSError as error:
             failures.append(error)
@@ -587,7 +731,6 @@ def get_global_configuration(db: Session) -> AppConfiguration:
     config = db.query(AppConfiguration).filter(AppConfiguration.ID == 1).first()
     if config:
         return config
-
     config = AppConfiguration(ID=1, THEME="light", DATE_MODIFICATION=utc_now())
     db.add(config)
     try:
@@ -605,13 +748,23 @@ def get_global_configuration(db: Session) -> AppConfiguration:
 def require_publication(db: Session):
     publication = get_publication(db)
     if not publication.PUBLICATION_ACTIVE:
-        raise HTTPException(status_code=403, detail=publication.MESSAGE_FERMETURE or "Les inscriptions sont temporairement fermées.")
+        raise HTTPException(
+            status_code=403,
+            detail=publication.MESSAGE_FERMETURE
+            or "Les inscriptions sont temporairement fermées.",
+        )
 
 
 def get_admin(authorization: str | None = Header(default=None)):
-    token = authorization[7:] if authorization and authorization.startswith("Bearer ") else None
+    token = (
+        authorization[7:]
+        if authorization and authorization.startswith("Bearer ")
+        else None
+    )
     if not validate_admin_token(token):
-        raise HTTPException(status_code=401, detail="Authentification administrateur requise.")
+        raise HTTPException(
+            status_code=401, detail="Authentification administrateur requise."
+        )
 
 
 def log_activity(db: Session, action: str, details: str | None = None):
@@ -644,9 +797,13 @@ def profile_payload(db: Session, user: User):
     if content.ROW_VERSION is None:
         content.ROW_VERSION = 1
     photos = [
-        {"name": photo.NOM_FICHIER, "order": photo.ORDRE,
-         "status": photo.STATUT, "url": f"/storage/originals/{Path(photo.CHEMIN_FICHIER).name}",
-         "thumbnail": f"/storage/thumbnails/{Path(photo.CHEMIN_FICHIER).stem}_thumb{Path(photo.CHEMIN_FICHIER).suffix}"}
+        {
+            "name": photo.NOM_FICHIER,
+            "order": photo.ORDRE,
+            "status": photo.STATUT,
+            "url": f"/storage/originals/{Path(photo.CHEMIN_FICHIER).name}",
+            "thumbnail": f"/storage/thumbnails/{Path(photo.CHEMIN_FICHIER).stem}_thumb{Path(photo.CHEMIN_FICHIER).suffix}",
+        }
         for photo in sorted(content.photos, key=lambda item: item.ORDRE)
     ]
     return {
@@ -654,8 +811,12 @@ def profile_payload(db: Session, user: User):
         "nom": user.NOM,
         "prenoms": user.PRENOMS,
         "telephone": user.TELEPHONE,
-        "dateCreation": user.DATE_CREATION.isoformat() if user.DATE_CREATION else None,
-        "dateModification": user.DATE_MODIFICATION.isoformat() if user.DATE_MODIFICATION else None,
+        "dateCreation": user.DATE_CREATION.isoformat()
+        if user.DATE_CREATION
+        else None,
+        "dateModification": user.DATE_MODIFICATION.isoformat()
+        if user.DATE_MODIFICATION
+        else None,
         "content": {
             "texte": content.TEXTE or "",
             "statut": content.STATUT,
@@ -671,8 +832,12 @@ def publication_status(db: Session = Depends(get_db)):
     return {
         "active": publication.PUBLICATION_ACTIVE,
         "message": publication.MESSAGE_FERMETURE,
-        "datePublication": publication.DATE_PUBLICATION.isoformat() if publication.DATE_PUBLICATION else None,
-        "dateArret": publication.DATE_ARRET.isoformat() if publication.DATE_ARRET else None,
+        "datePublication": publication.DATE_PUBLICATION.isoformat()
+        if publication.DATE_PUBLICATION
+        else None,
+        "dateArret": publication.DATE_ARRET.isoformat()
+        if publication.DATE_ARRET
+        else None,
     }
 
 
@@ -703,7 +868,6 @@ def registration_session(
     db.query(DeviceSession).filter(
         DeviceSession.DATE_CREATION < session_cutoff,
     ).delete(synchronize_session=False)
-
     token = request.cookies.get(DEVICE_SESSION_COOKIE)
     device_session = None
     if token:
@@ -716,7 +880,6 @@ def registration_session(
             )
             .first()
         )
-
     if device_session:
         db.commit()
         remaining_seconds = remaining_registration_seconds(device_session, now)
@@ -731,11 +894,7 @@ def registration_session(
         db.commit()
         set_device_session_cookie(response, request, token)
         remaining_seconds = 0
-
-    return {
-        "remainingSeconds": remaining_seconds,
-        "serverNow": now.isoformat(),
-    }
+    return {"remainingSeconds": remaining_seconds, "serverNow": now.isoformat()}
 
 
 @app.post("/api/registration/cooldown")
@@ -752,14 +911,20 @@ def start_registration_cooldown(
     )
     account_token = request.cookies.get(ACCOUNT_SESSION_COOKIE)
     if account_token:
-        account_session = db.query(AccountAccessSession).filter(
-            AccountAccessSession.TOKEN_HASH == hash_account_token(account_token),
-            AccountAccessSession.ACTIVE.is_(True),
-        ).first()
+        account_session = (
+            db.query(AccountAccessSession)
+            .filter(
+                AccountAccessSession.TOKEN_HASH == hash_account_token(account_token),
+                AccountAccessSession.ACTIVE.is_(True),
+            )
+            .first()
+        )
         if account_session:
             account_session.ACTIVE = False
     db.commit()
-    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+    forwarded_proto = (
+        request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+    )
     response.delete_cookie(
         ACCOUNT_SESSION_COOKIE,
         path="/",
@@ -796,7 +961,6 @@ def register(
             },
             headers={"Retry-After": str(remaining_seconds)},
         )
-
     phone = normalize_phone(profile.telephone)
     if db.query(User).filter(User.TELEPHONE == phone).first():
         db.rollback()
@@ -804,7 +968,6 @@ def register(
             status_code=409,
             detail="Ce numéro de téléphone existe déjà. Un numéro ne peut être utilisé qu’une seule fois.",
         )
-
     user = User(
         CODE_USER=generate_code(db),
         NOM=profile.nom.strip(),
@@ -820,7 +983,9 @@ def register(
         device_session.DATE_PROCHAINE_INSCRIPTION = now + timedelta(
             seconds=REGISTRATION_COOLDOWN_SECONDS
         )
-        db.add(Activity(ACTION="CREATION_INSCRIPTION", DETAILS=f"CODE={user.CODE_USER}"))
+        db.add(
+            Activity(ACTION="CREATION_INSCRIPTION", DETAILS=f"CODE={user.CODE_USER}")
+        )
         db.commit()
         set_account_session_cookie(response, request, account_token)
     except IntegrityError as error:
@@ -853,10 +1018,11 @@ def update_profile(
 ):
     require_publication(db)
     phone = normalize_phone(profile.telephone)
-    other = db.query(User).filter(
-        User.ID != user.ID,
-        User.TELEPHONE == phone,
-    ).first()
+    other = (
+        db.query(User)
+        .filter(User.ID != user.ID, User.TELEPHONE == phone)
+        .first()
+    )
     if other:
         raise HTTPException(status_code=409, detail="Ce numéro est déjà utilisé.")
     user.NOM = profile.nom.strip()
@@ -877,13 +1043,15 @@ def issue_account_recovery_code(
 ):
     begin_device_session_transaction(db)
     phone = normalize_phone(payload.telephone)
-    user = db.query(User).filter(
-        User.TELEPHONE == phone,
-        User.IS_DELETED.is_(False),
-    ).first()
+    user = (
+        db.query(User)
+        .filter(User.TELEPHONE == phone, User.IS_DELETED.is_(False))
+        .first()
+    )
     if not user:
-        raise HTTPException(status_code=404, detail="Aucune inscription active pour ce numéro.")
-
+        raise HTTPException(
+            status_code=404, detail="Aucune inscription active pour ce numéro."
+        )
     now = utc_now()
     recovery = (
         db.query(AccountRecoveryCode)
@@ -893,8 +1061,7 @@ def issue_account_recovery_code(
     )
     if recovery and recovery.LOCKOUT_UNTIL and recovery.LOCKOUT_UNTIL > now:
         retry_after = max(
-            1,
-            math.ceil((recovery.LOCKOUT_UNTIL - now).total_seconds()),
+            1, math.ceil((recovery.LOCKOUT_UNTIL - now).total_seconds())
         )
         raise HTTPException(
             status_code=429,
@@ -920,7 +1087,6 @@ def issue_account_recovery_code(
             detail=f"Attendez {retry_after} seconde(s) avant de générer un autre code.",
             headers={"Retry-After": str(retry_after)},
         )
-
     code = f"{secrets.randbelow(900000) + 100000}"
     salt = secrets.token_hex(16)
     if recovery:
@@ -948,7 +1114,12 @@ def issue_account_recovery_code(
             LOCKOUT_UNTIL=None,
         )
         db.add(recovery)
-    db.add(Activity(ACTION="GENERATION_CODE_RECUPERATION", DETAILS=f"CODE={user.CODE_USER}"))
+    db.add(
+        Activity(
+            ACTION="GENERATION_CODE_RECUPERATION",
+            DETAILS=f"CODE={user.CODE_USER}",
+        )
+    )
     db.commit()
     return {
         "recoveryCode": code,
@@ -969,7 +1140,6 @@ def list_account_recovery_codes(db: Session = Depends(get_db)):
         synchronize_session=False,
     )
     db.commit()
-
     recoveries = (
         db.query(AccountRecoveryCode, User)
         .join(User, User.ID == AccountRecoveryCode.ID_USER)
@@ -999,85 +1169,139 @@ def list_account_recovery_codes(db: Session = Depends(get_db)):
     ]
 
 
+@app.post("/api/account-recovery/check-phone")
+def check_account_recovery_phone(
+    payload: RecoveryPhoneInput,
+    db: Session = Depends(get_db),
+):
+    phone = normalize_phone(payload.telephone)
+    logger.info("account-recovery/check-phone: recherche du numéro %s", phone)
+    user_exists = (
+        db.query(User.ID)
+        .filter(User.TELEPHONE == phone, User.IS_DELETED.is_(False))
+        .first()
+    )
+    if not user_exists:
+        logger.warning(
+            "account-recovery/check-phone: numéro %s INTROUVABLE", phone
+        )
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "code": "phone_not_found",
+                "message": "Le numéro saisi n'existe pas.",
+            },
+        )
+    logger.info(
+        "account-recovery/check-phone: numéro %s TROUVÉ (user_id=%s)",
+        phone,
+        user_exists.ID,
+    )
+    return {"exists": True, "telephone": phone}
+
+
 @app.post("/api/account-recovery/request")
 def request_account_recovery(
     payload: RecoveryPhoneInput,
     db: Session = Depends(get_db),
 ):
-    begin_device_session_transaction(db)
     phone = normalize_phone(payload.telephone)
-    user = db.query(User).filter(
-        User.TELEPHONE == phone,
-        User.IS_DELETED.is_(False),
-    ).first()
-
-    now = utc_now()
-    if user:
-        recovery = (
-            db.query(AccountRecoveryCode)
-            .filter(AccountRecoveryCode.ID_USER == user.ID)
-            .with_for_update()
-            .first()
+    user_exists = (
+        db.query(User.ID)
+        .filter(User.TELEPHONE == phone, User.IS_DELETED.is_(False))
+        .first()
+    )
+    if not user_exists:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "code": "phone_not_found",
+                "message": "Le numéro saisi n'existe pas.",
+            },
         )
-        if recovery and recovery.LOCKOUT_UNTIL and recovery.LOCKOUT_UNTIL > now:
-            retry_after = max(
-                1,
-                math.ceil((recovery.LOCKOUT_UNTIL - now).total_seconds()),
-            )
-            raise HTTPException(
-                status_code=429,
-                detail={
-                    "code": "account_recovery_locked",
-                    "message": "Trop de tentatives. Réessayez dans cinq minutes.",
-                    "retry_after_seconds": retry_after,
-                },
-                headers={"Retry-After": str(retry_after)},
-            )
-        if recovery and recovery.DATE_ISSUED > now - timedelta(
-            seconds=ACCOUNT_RECOVERY_CODE_RESEND_SECONDS
-        ):
-            db.commit()
-            return {
-                "requested": True,
-                "retryAfterSeconds": max(
-                    1,
-                    math.ceil(
-                        ACCOUNT_RECOVERY_CODE_RESEND_SECONDS
-                        - (now - recovery.DATE_ISSUED).total_seconds()
-                    ),
-                ),
-            }
-
-        code = f"{secrets.randbelow(900000) + 100000}"
-        salt = secrets.token_hex(16)
-        if recovery:
-            recovery.CODE_HASH = recovery_code_hash(user.ID, salt, code)
-            recovery.CODE_SALT = salt
-            recovery.CODE_DISPLAY = code
-            recovery.DATE_ISSUED = now
-            recovery.DATE_EXPIRATION = now + timedelta(
-                seconds=ACCOUNT_RECOVERY_CODE_TTL_SECONDS
-            )
-            recovery.ATTEMPTS = 0
-            recovery.USED_AT = None
-            recovery.LOCKOUT_UNTIL = None
-        else:
-            recovery = AccountRecoveryCode(
-                ID_USER=user.ID,
-                CODE_HASH=recovery_code_hash(user.ID, salt, code),
-                CODE_SALT=salt,
-                CODE_DISPLAY=code,
-                DATE_ISSUED=now,
-                DATE_EXPIRATION=now + timedelta(
-                    seconds=ACCOUNT_RECOVERY_CODE_TTL_SECONDS
-                ),
-                ATTEMPTS=0,
-                LOCKOUT_UNTIL=None,
-            )
-            db.add(recovery)
-        db.add(Activity(ACTION="DEMANDE_RECUPERATION_COMPTE", DETAILS=f"CODE={user.CODE_USER}"))
+    begin_device_session_transaction(db)
+    user = (
+        db.query(User)
+        .filter(User.TELEPHONE == phone, User.IS_DELETED.is_(False))
+        .first()
+    )
+    if not user:
+        db.rollback()
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "code": "phone_not_found",
+                "message": "Le numéro saisi n'existe pas.",
+            },
+        )
+    now = utc_now()
+    recovery = (
+        db.query(AccountRecoveryCode)
+        .filter(AccountRecoveryCode.ID_USER == user.ID)
+        .with_for_update()
+        .first()
+    )
+    if recovery and recovery.LOCKOUT_UNTIL and recovery.LOCKOUT_UNTIL > now:
+        retry_after = max(
+            1, math.ceil((recovery.LOCKOUT_UNTIL - now).total_seconds())
+        )
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "code": "account_recovery_locked",
+                "message": "Trop de tentatives. Réessayez dans cinq minutes.",
+                "retry_after_seconds": retry_after,
+            },
+            headers={"Retry-After": str(retry_after)},
+        )
+    if recovery and recovery.DATE_ISSUED > now - timedelta(
+        seconds=ACCOUNT_RECOVERY_CODE_RESEND_SECONDS
+    ):
         db.commit()
-
+        return {
+            "requested": True,
+            "retryAfterSeconds": max(
+                1,
+                math.ceil(
+                    ACCOUNT_RECOVERY_CODE_RESEND_SECONDS
+                    - (now - recovery.DATE_ISSUED).total_seconds()
+                ),
+            ),
+        }
+    code = f"{secrets.randbelow(900000) + 100000}"
+    salt = secrets.token_hex(16)
+    if recovery:
+        recovery.CODE_HASH = recovery_code_hash(user.ID, salt, code)
+        recovery.CODE_SALT = salt
+        recovery.CODE_DISPLAY = code
+        recovery.DATE_ISSUED = now
+        recovery.DATE_EXPIRATION = now + timedelta(
+            seconds=ACCOUNT_RECOVERY_CODE_TTL_SECONDS
+        )
+        recovery.ATTEMPTS = 0
+        recovery.USED_AT = None
+        recovery.LOCKOUT_UNTIL = None
+    else:
+        recovery = AccountRecoveryCode(
+            ID_USER=user.ID,
+            CODE_HASH=recovery_code_hash(user.ID, salt, code),
+            CODE_SALT=salt,
+            CODE_DISPLAY=code,
+            DATE_ISSUED=now,
+            DATE_EXPIRATION=now + timedelta(
+                seconds=ACCOUNT_RECOVERY_CODE_TTL_SECONDS
+            ),
+            ATTEMPTS=0,
+            LOCKOUT_UNTIL=None,
+        )
+        db.add(recovery)
+    db.add(
+        Activity(
+            ACTION="DEMANDE_RECUPERATION_COMPTE",
+            DETAILS=f"CODE={user.CODE_USER}",
+        )
+    )
+    db.commit()
     return {
         "requested": True,
         "retryAfterSeconds": ACCOUNT_RECOVERY_CODE_RESEND_SECONDS,
@@ -1094,18 +1318,26 @@ def verify_account_recovery(
     begin_device_session_transaction(db)
     phone = normalize_phone(payload.telephone)
     code = re.sub(r"[\s-]", "", payload.code)
-    user = db.query(User).filter(
-        User.TELEPHONE == phone,
-        User.IS_DELETED.is_(False),
-    ).first()
-    recovery = None
-    if user:
-        recovery = (
-            db.query(AccountRecoveryCode)
-            .filter(AccountRecoveryCode.ID_USER == user.ID)
-            .with_for_update()
-            .first()
+    user = (
+        db.query(User)
+        .filter(User.TELEPHONE == phone, User.IS_DELETED.is_(False))
+        .first()
+    )
+    if not user:
+        db.rollback()
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "code": "phone_not_found",
+                "message": "Le numéro saisi n'existe pas.",
+            },
         )
+    recovery = (
+        db.query(AccountRecoveryCode)
+        .filter(AccountRecoveryCode.ID_USER == user.ID)
+        .with_for_update()
+        .first()
+    )
     now = utc_now()
     generic_error = HTTPException(
         status_code=401,
@@ -1114,11 +1346,10 @@ def verify_account_recovery(
             "message": "Code invalide ou expiré. Demandez un nouveau code à l’administration.",
         },
     )
-    if user and recovery and recovery.LOCKOUT_UNTIL:
+    if recovery and recovery.LOCKOUT_UNTIL:
         if recovery.LOCKOUT_UNTIL > now:
             retry_after = max(
-                1,
-                math.ceil((recovery.LOCKOUT_UNTIL - now).total_seconds()),
+                1, math.ceil((recovery.LOCKOUT_UNTIL - now).total_seconds())
             )
             db.rollback()
             raise HTTPException(
@@ -1134,15 +1365,13 @@ def verify_account_recovery(
         recovery.ATTEMPTS = 0
         db.flush()
     if (
-        not user
-        or not recovery
+        not recovery
         or recovery.USED_AT is not None
         or recovery.DATE_EXPIRATION <= now
         or recovery.ATTEMPTS >= ACCOUNT_RECOVERY_MAX_ATTEMPTS
     ):
         db.rollback()
         raise generic_error
-
     stored_hash = recovery.CODE_HASH
     valid_format = re.fullmatch(r"[0-9]{6}", code) is not None
     valid_code = valid_format and hmac.compare_digest(
@@ -1171,7 +1400,6 @@ def verify_account_recovery(
     if claim.update(updates, synchronize_session=False) != 1:
         db.rollback()
         raise generic_error
-
     if not valid_code:
         db.commit()
         if attempt_number >= ACCOUNT_RECOVERY_MAX_ATTEMPTS:
@@ -1193,7 +1421,6 @@ def verify_account_recovery(
                 "attempts_remaining": attempts_remaining,
             },
         )
-
     account_token = create_account_session(db, user, now)
     db.add(Activity(ACTION="RECUPERATION_COMPTE", DETAILS=f"CODE={user.CODE_USER}"))
     db.commit()
@@ -1215,15 +1442,21 @@ def save_content(
         db.commit()
         db.refresh(content)
     if payload.row_version is not None and payload.row_version != content.ROW_VERSION:
-        raise HTTPException(status_code=409, detail="Le contenu a été modifié. Rechargez l’aperçu.")
+        raise HTTPException(
+            status_code=409,
+            detail="Le contenu a été modifié. Rechargez l’aperçu.",
+        )
     content.TEXTE = payload.texte
     content.DATE_MODIFICATION = datetime.now()
     content.ROW_VERSION += 1
     db.commit()
     db.refresh(content)
     log_activity(db, "ENREGISTREMENT_TEXTE", f"CONTENU={content.ID_CONTENU}")
-    return {"texte": content.TEXTE, "rowVersion": content.ROW_VERSION,
-            "statut": content.STATUT}
+    return {
+        "texte": content.TEXTE,
+        "rowVersion": content.ROW_VERSION,
+        "statut": content.STATUT,
+    }
 
 
 @app.post("/api/photos/upload")
@@ -1243,7 +1476,9 @@ async def upload_photo(
     content = db.query(Content).filter(Content.ID_USER == user.ID).first()
     if not content:
         raise HTTPException(status_code=404, detail="Contenu introuvable.")
-    existing = db.query(Photo).filter(Photo.IDEMPOTENCE_KEY == idempotence_key).first()
+    existing = (
+        db.query(Photo).filter(Photo.IDEMPOTENCE_KEY == idempotence_key).first()
+    )
     if existing:
         return {
             "name": existing.NOM_FICHIER,
@@ -1251,23 +1486,31 @@ async def upload_photo(
             "status": existing.STATUT,
             "idempotent": True,
         }
-
     data = await file.read()
     if len(data) > 5 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Une photo ne doit pas dépasser 5 Mo.")
-    allowed_types = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+        raise HTTPException(
+            status_code=413, detail="Une photo ne doit pas dépasser 5 Mo."
+        )
+    allowed_types = {
+        "image/jpeg": ".jpg",
+        "image/png": ".png",
+        "image/webp": ".webp",
+    }
     if file.content_type not in allowed_types:
-        raise HTTPException(status_code=422, detail="Format accepté : JPG, JPEG, PNG ou WebP.")
+        raise HTTPException(
+            status_code=422, detail="Format accepté : JPG, JPEG, PNG ou WebP."
+        )
     try:
         image = Image.open(io.BytesIO(data))
         image.verify()
     except Exception:
-        raise HTTPException(status_code=422, detail="Le fichier ne contient pas une image valide.")
-
+        raise HTTPException(
+            status_code=422,
+            detail="Le fichier ne contient pas une image valide.",
+        )
     filename = f"{secrets.token_hex(16)}{allowed_types[file.content_type]}"
     original_path = ORIGINALS / filename
     original_path.write_bytes(data)
-
     try:
         with Image.open(original_path) as image:
             image.load()
@@ -1279,9 +1522,14 @@ async def upload_photo(
             thumbnail.save(THUMBNAILS / thumb_name, quality=82)
     except Exception:
         original_path.unlink(missing_ok=True)
-        raise HTTPException(status_code=422, detail="Impossible de traiter cette image.")
-
-    old = db.query(Photo).filter(Photo.ID_CONTENU == content.ID_CONTENU, Photo.ORDRE == order).first()
+        raise HTTPException(
+            status_code=422, detail="Impossible de traiter cette image."
+        )
+    old = (
+        db.query(Photo)
+        .filter(Photo.ID_CONTENU == content.ID_CONTENU, Photo.ORDRE == order)
+        .first()
+    )
     if old:
         db.delete(old)
         db.flush()
@@ -1318,10 +1566,7 @@ def delete_photo(
     photo = (
         db.query(Photo)
         .join(Content)
-        .filter(
-            Photo.NOM_FICHIER == photo_name,
-            Content.ID_USER == user.ID,
-        )
+        .filter(Photo.NOM_FICHIER == photo_name, Content.ID_USER == user.ID)
         .first()
     )
     if not photo:
@@ -1347,10 +1592,11 @@ def preview(
 
 @app.get("/api/admin/users/{user_id}/preview", dependencies=[Depends(get_admin)])
 def admin_preview(user_id: int, db: Session = Depends(get_db)):
-    user = db.query(User).filter(
-        User.ID == user_id,
-        User.IS_DELETED.is_(False),
-    ).first()
+    user = (
+        db.query(User)
+        .filter(User.ID == user_id, User.IS_DELETED.is_(False))
+        .first()
+    )
     if not user:
         raise HTTPException(status_code=404, detail="Utilisateur introuvable.")
     return profile_payload(db, user)
@@ -1362,13 +1608,7 @@ def validate_content(
     db: Session = Depends(get_db),
 ):
     require_publication(db)
-    content = (
-        db.query(Content)
-        .filter(
-            Content.ID_USER == user.ID,
-        )
-        .first()
-    )
+    content = db.query(Content).filter(Content.ID_USER == user.ID).first()
     if not content:
         raise HTTPException(status_code=404, detail="Contenu introuvable.")
     if content.STATUT != "VALIDE":
@@ -1419,11 +1659,7 @@ def dashboard(
         .count()
     )
     photos = (
-        db.query(Photo)
-        .join(Content)
-        .join(User)
-        .filter(active_users)
-        .count()
+        db.query(Photo).join(Content).join(User).filter(active_users).count()
     )
     upload_errors = (
         db.query(Photo)
@@ -1449,7 +1685,6 @@ def dashboard(
         page_users = (
             users_query.offset((page - 1) * page_size).limit(page_size).all()
         )
-
     users_list = []
     for user in page_users:
         content = user.contents[0] if user.contents else None
@@ -1523,23 +1758,20 @@ def move_user_to_recycle(user_id: int, db: Session = Depends(get_db)):
     moved = []
     recycle_directory = RECYCLE_ROOT / str(user_id)
     recycle_directory_existed = recycle_directory.exists()
-
     try:
         with db.begin():
             user = (
-                db.query(User)
-                .filter(User.ID == user_id)
-                .with_for_update()
-                .first()
+                db.query(User).filter(User.ID == user_id).with_for_update().first()
             )
             if not user:
-                raise HTTPException(status_code=404, detail="Inscription introuvable.")
+                raise HTTPException(
+                    status_code=404, detail="Inscription introuvable."
+                )
             if user.IS_DELETED:
                 raise HTTPException(
                     status_code=409,
                     detail="Cette inscription se trouve déjà dans la corbeille.",
                 )
-
             content = (
                 db.query(Content)
                 .filter(Content.ID_USER == user_id)
@@ -1561,7 +1793,6 @@ def move_user_to_recycle(user_id: int, db: Session = Depends(get_db)):
             for source, destination in file_moves:
                 _move_file(source, destination)
                 moved.append((source, destination))
-
             for photo in photos:
                 photo.CHEMIN_FICHIER = archived_paths[photo.ID_PHOTO]
             user.IS_DELETED = True
@@ -1612,7 +1843,6 @@ def move_user_to_recycle(user_id: int, db: Session = Depends(get_db)):
             status_code=500,
             detail="Impossible de déplacer cette inscription vers la corbeille.",
         ) from error
-
     return {
         "deleted": True,
         "id": user_id,
@@ -1627,15 +1857,11 @@ def move_user_to_recycle(user_id: int, db: Session = Depends(get_db)):
 def restore_recycled_user(user_id: int, db: Session = Depends(get_db)):
     moved = []
     recycle_directory = RECYCLE_ROOT / str(user_id)
-
     try:
         with db.begin():
             user = (
                 db.query(User)
-                .filter(
-                    User.ID == user_id,
-                    User.IS_DELETED.is_(True),
-                )
+                .filter(User.ID == user_id, User.IS_DELETED.is_(True))
                 .with_for_update()
                 .first()
             )
@@ -1644,7 +1870,6 @@ def restore_recycled_user(user_id: int, db: Session = Depends(get_db)):
                     status_code=404,
                     detail="Inscription supprimée introuvable dans la corbeille.",
                 )
-
             content = (
                 db.query(Content)
                 .filter(Content.ID_USER == user_id)
@@ -1666,7 +1891,6 @@ def restore_recycled_user(user_id: int, db: Session = Depends(get_db)):
             for source, destination in file_moves:
                 _move_file(source, destination)
                 moved.append((source, destination))
-
             for photo in photos:
                 photo.CHEMIN_FICHIER = restored_paths[photo.ID_PHOTO]
             user.IS_DELETED = False
@@ -1713,7 +1937,6 @@ def restore_recycled_user(user_id: int, db: Session = Depends(get_db)):
             status_code=500,
             detail="Impossible de restaurer cette inscription.",
         ) from error
-
     _remove_empty_recycle_directory(recycle_directory)
     return {
         "restored": True,
@@ -1749,10 +1972,7 @@ def permanently_delete_recycled_user(user_id: int, db: Session = Depends(get_db)
         with db.begin():
             user = (
                 db.query(User)
-                .filter(
-                    User.ID == user_id,
-                    User.IS_DELETED.is_(True),
-                )
+                .filter(User.ID == user_id, User.IS_DELETED.is_(True))
                 .with_for_update()
                 .first()
             )
@@ -1761,7 +1981,6 @@ def permanently_delete_recycled_user(user_id: int, db: Session = Depends(get_db)
                     status_code=404,
                     detail="Inscription supprimée introuvable dans la corbeille.",
                 )
-
             content = (
                 db.query(Content)
                 .filter(Content.ID_USER == user_id)
@@ -1783,7 +2002,6 @@ def permanently_delete_recycled_user(user_id: int, db: Session = Depends(get_db)
                         status_code=409,
                         detail="Le chemin d’une photo ne correspond pas à son emplacement dans la corbeille.",
                     )
-
             if recycle_directory.is_symlink():
                 raise HTTPException(
                     status_code=409,
@@ -1801,7 +2019,6 @@ def permanently_delete_recycled_user(user_id: int, db: Session = Depends(get_db)
                     f".purge-{user_id}-{secrets.token_hex(8)}"
                 )
                 os.rename(recycle_directory, staged_directory)
-
             for photo in photos:
                 db.delete(photo)
             if content:
@@ -1825,7 +2042,6 @@ def permanently_delete_recycled_user(user_id: int, db: Session = Depends(get_db)
             status_code=500,
             detail="Impossible de supprimer définitivement cette inscription.",
         ) from error
-
     if staged_directory is not None:
         try:
             shutil.rmtree(staged_directory)
@@ -1838,7 +2054,6 @@ def permanently_delete_recycled_user(user_id: int, db: Session = Depends(get_db)
                 status_code=500,
                 detail="L’inscription a été supprimée, mais ses fichiers de corbeille n’ont pas pu être effacés.",
             ) from error
-
     return {
         "deleted": True,
         "id": user_id,
@@ -1856,5 +2071,7 @@ def set_publication(payload: PublicationInput, db: Session = Depends(get_db)):
     else:
         publication.DATE_ARRET = datetime.now()
     db.commit()
-    log_activity(db, "PUBLICATION_MODIFIEE", "ACTIVE" if payload.active else "ARRETEE")
+    log_activity(
+        db, "PUBLICATION_MODIFIEE", "ACTIVE" if payload.active else "ARRETEE"
+    )
     return {"active": payload.active, "message": payload.message}

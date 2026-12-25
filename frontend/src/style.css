@@ -272,7 +272,7 @@ input:disabled { background: var(--surface-alt); color: var(--text-subtle); }
 
 .admin-shell { min-height: 100vh; background: var(--page-bg); display: grid; grid-template-columns: 230px 1fr; }
 .admin-sidebar { background: var(--sidebar-bg); color: var(--sidebar-text); display: flex; flex-direction: column; }
-.admin-sidebar nav { padding: 12px; }
+.admin-sidebar nav { padding: 12px; gap: 8px; display: grid; }
 .admin-sidebar nav button { width: 100%; border: 0; border-radius: 8px; background: var(--sidebar-button); color: var(--sidebar-text); padding: 12px; text-align: left; }
 .admin-sidebar nav button.selected { background: var(--accent); color: var(--sidebar-selected-text); }
 .theme-control { display: grid; gap: 8px; margin: auto 20px 12px; color: var(--sidebar-text); }
@@ -395,6 +395,126 @@ th { color: var(--text-subtle); }
 .admin-preview-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
 .admin-preview-photos a { color: var(--text-muted); text-decoration: none; font-size: 12px; font-weight: 700; }
 .admin-preview-photos img { display: block; width: 100%; aspect-ratio: 1.35; object-fit: contain; background: var(--surface-alt); border: 1px solid var(--border); border-radius: 9px; margin-bottom: 6px; }
+
+/* ==========================================================================
+   Champ téléphone avec sélecteur pays intégré
+   ========================================================================== */
+.phone-field {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.phone-field:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.phone-prefix {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0 0.55rem 0 0.7rem;
+  background: var(--surface-soft);
+  border: none;
+  border-right: 1px solid var(--border);
+  border-radius: 9px 0 0 9px;
+  cursor: pointer;
+  font: inherit;
+  color: var(--text);
+  white-space: nowrap;
+}
+.phone-prefix:disabled { cursor: not-allowed; opacity: 0.65; }
+.phone-prefix .flag { font-size: 1.15em; line-height: 1; }
+.phone-prefix .dial { font-variant-numeric: tabular-nums; }
+.phone-prefix .chevron { font-size: 0.65em; color: var(--text-muted); margin-left: 0.15rem; }
+
+.phone-field input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  padding: 12px 13px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  border-radius: 0 9px 9px 0;
+  box-shadow: none;
+}
+.phone-field input:focus,
+.phone-field input:focus-visible {
+  border-color: transparent;
+  box-shadow: none;
+  outline: none;
+}
+.phone-field input:read-only {
+  background: transparent;
+  color: var(--text-subtle);
+}
+
+/* État visuel du wrapper quand l'utilisateur ne peut plus éditer (profil existant) */
+.phone-field:has(input:read-only) {
+  background: var(--surface-alt);
+}
+
+.phone-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  max-height: 260px;
+  height: 300%;
+  overflow-y: auto;
+  padding: 0.25rem;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  box-shadow: var(--shadow-modal);
+  z-index: 50;
+}
+.phone-option {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.5rem 0.6rem;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+}
+.phone-option:hover { background: var(--surface-alt); }
+.phone-option.active { background: var(--accent-soft); color: var(--accent); }
+.phone-option .flag { font-size: 1.15em; line-height: 1; }
+.phone-option .dial { font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.phone-option .name { margin-left: auto; font-size: 0.85em; color: var(--text-subtle); }
+
+.phone-prefix .flag,
+.phone-option .flag {
+  display: inline-block;
+  width: 1.35em;
+  height: 1em;
+  border-radius: 2px;
+  background-size: cover;
+  background-position: center;
+  flex: 0 0 auto;
+}
+
+/* Mobile : cibles tactiles confortables */
+@media (max-width: 600px) {
+  .phone-prefix { padding: 0 0.6rem; }
+  .phone-option { min-height: 44px; padding: 0.6rem 0.7rem; }
+}
+
 
 @media (max-width: 760px) {
   .collect-shell { padding: 14px 10px 40px; }
@@ -525,4 +645,103 @@ textarea { min-height: 120px; }
   .preview-overlay { padding: 12px; }
   .admin-preview-modal { max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); padding: 16px; }
   .admin-preview-photos { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+}
+
+/* Sélecteur de langue dans le header */
+/* ==========================================================================
+   Sélecteur de langue custom (drapeaux flag-icons)
+   ========================================================================== */
+.brand .lang-select {
+  position: relative;
+  margin-left: auto;
+}
+
+.lang-select .lang-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: border-color 0.15s;
+}
+.lang-select .lang-trigger:hover {
+  border-color: var(--accent);
+}
+.lang-select .lang-trigger:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.lang-select .chevron {
+  font-size: 0.65em;
+  color: var(--text-muted);
+  margin-left: 2px;
+}
+
+.lang-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 140px;
+  padding: 0.25rem;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  box-shadow: var(--shadow-modal);
+  z-index: 60;
+}
+
+.lang-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 0.5rem 0.6rem;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: 0.04em;
+}
+.lang-option:hover { background: var(--surface-alt); }
+.lang-option.active { background: var(--accent-soft); color: var(--accent); }
+
+/* Drapeaux : même dimensions que ceux du téléphone */
+.lang-select .flag {
+  display: inline-block;
+  width: 1.4em;
+  height: 1em;
+  border-radius: 2px;
+  background-size: cover;
+  background-position: center;
+  flex: 0 0 auto;
+}
+
+@media (max-width: 600px) {
+  .lang-dropdown { min-width: 120px; }
+  .lang-option { min-height: 44px; padding: 0.6rem 0.7rem; }
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }

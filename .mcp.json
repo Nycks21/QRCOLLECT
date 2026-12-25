@@ -1,0 +1,11 @@
+{
+	"mcpServers": {
+		"free-ai": {
+			"type": "http",
+			"url": "https://free.ai/mcp",
+			"tools": [
+				"*"
+			]
+		}
+	}
+}

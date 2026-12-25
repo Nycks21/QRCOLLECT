@@ -1,4 +1,7 @@
 import { createApp } from 'vue'
+import './assets/js/i18n-bundles.js'  
+import './assets/js/i18n.js'
+import 'flag-icons/css/flag-icons.min.css'
 import { createRouter, createWebHistory } from 'vue-router'
 import App from './App.vue'
 import Collect from './views/Collect.vue'
