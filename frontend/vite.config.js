@@ -14,5 +14,10 @@ export default defineConfig({
         changeOrigin: true,
       },
     },
+    host: true,
+    allowedHosts: [
+        'screensavers-reserves-pounds-furthermore.trycloudflare.com'
+    ]
   },
 })
+

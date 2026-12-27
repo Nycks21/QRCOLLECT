@@ -146,6 +146,16 @@ cd E:\web\QRCOLLECT\frontend
 npm run dev
 ```
 
+Publication NGROK
+```powershell
+ngrok http 8057
+```
+
+Publication cloudfare
+```powershell
+cloudflared tunnel --url http://localhost:5173
+```
+
 Pour publier les modifications du frontend sur IIS, lancez une seule de ces
 commandes, selon le dossier courant :
 
