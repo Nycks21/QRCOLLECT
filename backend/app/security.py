@@ -4,7 +4,7 @@ import os
 import secrets
 import time
 
-ADMIN_PASSWORD = os.getenv("QRCOLLECT_ADMIN_PASSWORD", "admin")
+ADMIN_PASSWORD = os.getenv("QRCOLLECT_ADMIN_PASSWORD", "admin1234")
 ADMIN_TOKEN_SECRET = os.getenv("QRCOLLECT_TOKEN_SECRET", "change-this-secret")
 
 

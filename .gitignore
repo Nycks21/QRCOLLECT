@@ -29,6 +29,7 @@ App_Data/
 .vs/
 .vscode/
 .idea/
+.xgrok
 
 # Fichiers système
 Thumbs.db
@@ -49,3 +50,6 @@ backend/RECYCLE/
 backend/**/__pycache__/
 frontend/node_modules/
 frontend/dist/
+
+# Fichier de sécurité
+security.py
