@@ -173,7 +173,7 @@ met les changements du frontend à jour automatiquement; aucun build n'est
 nécessaire. Après un build de production, déployez le contenu de `frontend/dist`
 sur IIS.
 
-#Commande GIT
+## Commande GIT
 ```powershell
 git status
 git branch
@@ -182,7 +182,7 @@ git commit -m "Version ..."
 git push origin collect
 ```
 
-#Ajouter une nouvelle langue plus tard
+## Ajouter une nouvelle langue plus tard
 Il suffit de compléter LANG_META dans Collect.vue :
 ```powershell
 js
