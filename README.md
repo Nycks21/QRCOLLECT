@@ -177,12 +177,13 @@ sur IIS.
 
 
 Commande GIT
-
+```powershell
 git status
 git branch
 git add .
 git commit -m "Version ..."
 git push origin collect
+```
 
 Ajouter une nouvelle langue plus tard
 Il suffit de compléter LANG_META dans Collect.vue :
