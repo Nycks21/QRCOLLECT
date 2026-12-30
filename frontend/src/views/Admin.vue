@@ -3,11 +3,16 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { activeTheme, applyTheme, themeOptions } from '../theme'
 
 const api = import.meta.env.VITE_API_URL || ''
-const token = ref(localStorage.getItem('qrcollect_admin_token') || '')
+const token = ref(sessionStorage.getItem('qrcollect_admin_token') || '')
 const selectedTheme = ref(activeTheme.value)
 const themeSaving = ref(false)
 const password = ref('')
 const loginError = ref('')
+const currentPassword = ref('')
+const newPassword = ref('')
+const confirmPassword = ref('')
+const passwordSaving = ref(false)
+const passwordFeedback = ref('')
 const publication = ref(true)
 const publicationMessage = ref('')
 const dashboard = ref(null)
@@ -56,6 +61,9 @@ async function apiRequest(path, options = {}) {
     }
   }
   if (!response.ok) {
+    if (response.status === 401 && path !== '/api/admin/login') {
+      logout()
+    }
     throw new Error(data?.detail || `L’API a répondu avec le statut HTTP ${response.status}.`)
   }
   if (response.status !== 204 && data === null) {
@@ -73,7 +81,8 @@ async function login() {
       body: JSON.stringify({ password: password.value }),
     })
     token.value = data.token
-    localStorage.setItem('qrcollect_admin_token', token.value)
+    sessionStorage.setItem('qrcollect_admin_token', token.value)
+    password.value = ''
     await loadDashboard()
   } catch (error) { loginError.value = error.message }
 }
@@ -303,8 +312,43 @@ async function setPublication(active) {
   } catch (error) { loginError.value = error.message }
 }
 
+async function changeAdminPassword() {
+  passwordFeedback.value = ''
+  if (!currentPassword.value || !newPassword.value) {
+    passwordFeedback.value = 'Veuillez renseigner le mot de passe actuel et le nouveau mot de passe.'
+    return
+  }
+  if (newPassword.value.trim().length < 6) {
+    passwordFeedback.value = 'Le nouveau mot de passe doit contenir au moins 6 caractères.'
+    return
+  }
+  if (newPassword.value !== confirmPassword.value) {
+    passwordFeedback.value = 'La confirmation ne correspond pas au nouveau mot de passe.'
+    return
+  }
+  passwordSaving.value = true
+  try {
+    const data = await apiRequest('/api/admin/password', {
+      method: 'PUT',
+      body: JSON.stringify({
+        current_password: currentPassword.value,
+        new_password: newPassword.value,
+      }),
+    })
+    currentPassword.value = ''
+    newPassword.value = ''
+    confirmPassword.value = ''
+    passwordFeedback.value = data.message || 'Mot de passe administrateur mis à jour.'
+  } catch (error) {
+    passwordFeedback.value = error.message
+  } finally {
+    passwordSaving.value = false
+  }
+}
+
 function logout() {
   token.value = ''
+  sessionStorage.removeItem('qrcollect_admin_token')
   localStorage.removeItem('qrcollect_admin_token')
   dashboard.value = null
   recycleItems.value = []
@@ -315,6 +359,7 @@ function logout() {
 }
 
 onMounted(() => {
+  localStorage.removeItem('qrcollect_admin_token')
   loadDashboard()
   recoveryTimer = setInterval(() => {
     recoveryClock.value = Date.now()
@@ -350,6 +395,8 @@ onBeforeUnmount(() => {
           </option>
         </select>
       </div>
+      <button v-if="token" :class="['logout', { selected: currentView === 'password' }]"
+        @click="currentView = 'password'">Changer mot de passe</button>
       <button v-if="token" class="logout" @click="logout">Déconnexion</button>
     </aside>
 
@@ -369,7 +416,7 @@ onBeforeUnmount(() => {
         <div>
           <p>ADMINISTRATION</p>
           <h1>{{ currentView === 'recycle' ? 'Corbeille' : currentView === 'recovery' ? 'Récupération d’accès' :
-            'Tableau de bord' }}</h1>
+            currentView === 'password' ? 'Mot de passe administrateur' : 'Tableau de bord' }}</h1>
         </div>
         <div :class="['publication-badge', { off: !publication }]">{{ publication ? 'ACTIVE' : 'ARRÊTÉE' }}</div>
       </header>
@@ -509,6 +556,19 @@ onBeforeUnmount(() => {
         <p class="recovery-admin-warning">Ne communiquez jamais le code dans un canal public. Un seul code est autorisé
           par
           inscription et par minute.</p>
+      </section>
+
+      <section v-else-if="currentView === 'password'" class="admin-card password-card">
+        <h2>Modifier le mot de passe administrateur</h2>
+        <p>Modifiez le mot de passe stocké en base de données.</p>
+        <label>Mot de passe actuel<input v-model="currentPassword" type="password" /></label>
+        <label>Nouveau mot de passe<input v-model="newPassword" type="password" /></label>
+        <label>Confirmer le mot de passe<input v-model="confirmPassword" type="password"
+            @keyup.enter="changeAdminPassword" /></label>
+        <div v-if="passwordFeedback" class="notice">{{ passwordFeedback }}</div>
+        <button class="primary" :disabled="passwordSaving" @click="changeAdminPassword">
+          {{ passwordSaving ? 'Enregistrement…' : 'Mettre à jour' }}
+        </button>
       </section>
 
       <section v-else-if="currentView === 'recycle'" class="admin-card users-card recycle-card">

@@ -29,7 +29,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy import inspect
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
 from .database import Base, engine, get_db
@@ -37,6 +37,7 @@ from .models import (
     Activity,
     AccountAccessSession,
     AccountRecoveryCode,
+    Administrator,
     AppConfiguration,
     Content,
     DeviceSession,
@@ -48,7 +49,9 @@ from .security import (
     ADMIN_PASSWORD,
     ADMIN_TOKEN_SECRET,
     create_admin_token,
+    hash_password,
     validate_admin_token,
+    verify_password,
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -345,6 +348,22 @@ def ensure_device_session_schema(database_engine=engine):
             )
 
 
+def ensure_admin_seed(database_engine=engine):
+    """Crée le compte administrateur par défaut en base s'il n'existe aucun admin."""
+    if not inspect(database_engine).has_table(Administrator.__tablename__):
+        return
+    with Session(database_engine) as db:
+        if not db.query(Administrator).first():
+            db.add(
+                Administrator(
+                    LOGIN="admin",
+                    MOT_DE_PASSE_HASH=hash_password(ADMIN_PASSWORD),
+                    ACTIF=True,
+                )
+            )
+            db.commit()
+
+
 # ---------------------------------------------------------------------------
 # Exécution de toutes les migrations au démarrage
 # ---------------------------------------------------------------------------
@@ -359,6 +378,7 @@ def run_all_migrations():
         ("ensure_publication_schema", ensure_publication_schema),
         ("ensure_account_session_schema", ensure_account_session_schema),
         ("ensure_device_session_schema", ensure_device_session_schema),
+        ("ensure_admin_seed", ensure_admin_seed),
     ]
     for name, fn in steps:
         try:
@@ -421,6 +441,13 @@ class ThemeInput(BaseModel):
 
 class AdminLogin(BaseModel):
     password: str
+    login: str = "admin"
+
+
+class AdminPasswordChange(BaseModel):
+    current_password: str
+    new_password: str
+    login: str = "admin"
 
 
 class RecoveryPhoneInput(BaseModel):
@@ -755,13 +782,23 @@ def require_publication(db: Session):
         )
 
 
-def get_admin(authorization: str | None = Header(default=None)):
+def get_admin(
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+):
     token = (
         authorization[7:]
         if authorization and authorization.startswith("Bearer ")
         else None
     )
     if not validate_admin_token(token):
+        raise HTTPException(
+            status_code=401, detail="Authentification administrateur requise."
+        )
+    has_active_admin = (
+        db.query(Administrator).filter(Administrator.ACTIF.is_(True)).first()
+    )
+    if not has_active_admin:
         raise HTTPException(
             status_code=401, detail="Authentification administrateur requise."
         )
@@ -1622,10 +1659,59 @@ def validate_content(
 
 
 @app.post("/api/admin/login")
-def admin_login(payload: AdminLogin):
-    if payload.password != ADMIN_PASSWORD:
+def admin_login(payload: AdminLogin, db: Session = Depends(get_db)):
+    if not db.query(Administrator).first():
+        db.add(
+            Administrator(
+                LOGIN="admin",
+                MOT_DE_PASSE_HASH=hash_password(ADMIN_PASSWORD),
+                ACTIF=True,
+            )
+        )
+        db.commit()
+    admin = (
+        db.query(Administrator)
+        .filter(Administrator.LOGIN == payload.login, Administrator.ACTIF.is_(True))
+        .first()
+    )
+    if not admin or not verify_password(payload.password, admin.MOT_DE_PASSE_HASH):
         raise HTTPException(status_code=401, detail="Mot de passe incorrect.")
     return {"token": create_admin_token()}
+
+
+@app.put("/api/admin/password", dependencies=[Depends(get_admin)])
+def change_admin_password(payload: AdminPasswordChange, db: Session = Depends(get_db)):
+    if len(payload.new_password.strip()) < 6:
+        raise HTTPException(
+            status_code=400,
+            detail="Le nouveau mot de passe doit contenir au moins 6 caractères.",
+        )
+    admin = (
+        db.query(Administrator)
+        .filter(Administrator.LOGIN == payload.login, Administrator.ACTIF.is_(True))
+        .first()
+    )
+    if not admin or not verify_password(payload.current_password, admin.MOT_DE_PASSE_HASH):
+        raise HTTPException(status_code=401, detail="Mot de passe actuel incorrect.")
+    try:
+        admin.MOT_DE_PASSE_HASH = hash_password(payload.new_password)
+        db.commit()
+        log_activity(db, "MOT_DE_PASSE_ADMIN_MODIFIE", f"LOGIN={admin.LOGIN}")
+    except OperationalError as exc:
+        db.rollback()
+        logger.exception("Base de données verrouillée lors du changement de mot de passe admin.")
+        raise HTTPException(
+            status_code=503,
+            detail="Base de données verrouillée. Fermez ou validez les modifications dans votre outil SQLite et réessayez.",
+        ) from exc
+    except SQLAlchemyError as exc:
+        db.rollback()
+        logger.exception("Erreur SQL lors du changement de mot de passe admin.")
+        raise HTTPException(
+            status_code=500,
+            detail="Erreur lors de la mise à jour du mot de passe en base.",
+        ) from exc
+    return {"message": "Mot de passe administrateur mis à jour."}
 
 
 @app.get("/api/admin/dashboard", dependencies=[Depends(get_admin)])

@@ -49,6 +49,3 @@ backend/RECYCLE/
 backend/**/__pycache__/
 frontend/node_modules/
 frontend/dist/
-
-# Fichier de sécurité
-backend/app/security.py
