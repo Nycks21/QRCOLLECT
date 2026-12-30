@@ -297,6 +297,7 @@ input:disabled { background: var(--surface-alt); color: var(--text-subtle); }
 .stats-grid span { color: var(--text-muted); font-size: 13px; }
 .stats-grid b { font-size: 30px; margin: 8px 0 2px; }
 .stats-grid small { color: var(--text-subtle); }
+.password-card { max-width: 500px; }
 .admin-grid { display: grid; grid-template-columns: 1fr 300px; gap: 14px; margin-top: 14px; }
 .admin-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; width: 100%; display: grid; gap: 8px; }
 .admin-card h2 { margin: 0 0 5px; }
