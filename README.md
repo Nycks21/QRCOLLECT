@@ -123,7 +123,7 @@ avec `QRCOLLECT_ADMIN_PASSWORD` et `QRCOLLECT_TOKEN_SECRET` avant tout
 déploiement. Les valeurs de développement par défaut ne sont pas adaptées à la
 production.
 
-#Connaitre le port utiliser par le terminal ou powershell
+## Connaitre le port utiliser par le terminal ou powershell
 
 ```powershell
 Get-NetTCPConnection -State Listen |
@@ -146,16 +146,7 @@ cd E:\web\QRCOLLECT\frontend
 npm run dev
 ```
 
-Publication NGROK
-```powershell
-ngrok http 8057
-```
-
-Publication cloudfare
-```powershell
-cloudflared tunnel --url http://localhost:5173
-```
-
+## PUBLICATION 
 Pour publier les modifications du frontend sur IIS, lancez une seule de ces
 commandes, selon le dossier courant :
 
@@ -172,6 +163,17 @@ Il n'est pas nécessaire d'exécuter les deux. En développement, `npm run dev`
 met les changements du frontend à jour automatiquement; aucun build n'est
 nécessaire. Après un build de production, déployez le contenu de `frontend/dist`
 sur IIS.
+
+### NGROK
+```powershell
+ngrok http 8057
+```
+
+### cloudfare
+```powershell
+cloudflared tunnel --url http://localhost:5173
+```
+
 
 ## Commande GIT
 ```powershell
