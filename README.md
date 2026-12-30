@@ -73,7 +73,7 @@ des thèmes autorisés sans remplacer le thème déjà enregistré.
 Chaque inscription peut contenir jusqu’à quatre photos, de 5 Mo maximum chacune.
 Les formats acceptés restent JPG, PNG et WebP.
 
-Dans un autre terminal :
+### Dans un autre terminal :
 
 ```powershell
 cd frontend
@@ -131,7 +131,7 @@ Select-Object LocalAddress, LocalPort, State, OwningProcess,
 @{Name="Application";Expression={(Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName}} |
 Format-Table -AutoSize
 ```
-#Activation de Terminal
+## Activation de Terminal
 1 - API
 
 ```powershell
