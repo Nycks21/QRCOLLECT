@@ -187,7 +187,7 @@ git push origin collect
 
 Ajouter une nouvelle langue plus tard
 Il suffit de compléter LANG_META dans Collect.vue :
-
+```powershell
 js
 const LANG_META = {
   fr: { label: 'FR', flag: 'fr' },
@@ -195,3 +195,4 @@ const LANG_META = {
   mg: { label: 'MG', flag: 'mg' },
   es: { label: 'ES', flag: 'es' },   // [NEW]
 }
+```
