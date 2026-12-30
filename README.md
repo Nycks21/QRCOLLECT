@@ -132,6 +132,7 @@ Select-Object LocalAddress, LocalPort, State, OwningProcess,
 Format-Table -AutoSize
 ```
 ## Activation de Terminal
+
 1 - API
 
 ```powershell
@@ -147,6 +148,7 @@ npm run dev
 ```
 
 ## PUBLICATION 
+
 Pour publier les modifications du frontend sur IIS, lancez une seule de ces
 commandes, selon le dossier courant :
 
@@ -176,6 +178,7 @@ cloudflared tunnel --url http://localhost:5173
 
 
 ## Commande GIT
+
 ```powershell
 git status
 git branch
