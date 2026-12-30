@@ -29,7 +29,6 @@ App_Data/
 .vs/
 .vscode/
 .idea/
-.xgrok
 
 # Fichiers système
 Thumbs.db
@@ -52,4 +51,4 @@ frontend/node_modules/
 frontend/dist/
 
 # Fichier de sécurité
-security.py
+backend/app/security.py
