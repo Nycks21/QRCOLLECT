@@ -123,7 +123,7 @@ avec `QRCOLLECT_ADMIN_PASSWORD` et `QRCOLLECT_TOKEN_SECRET` avant tout
 déploiement. Les valeurs de développement par défaut ne sont pas adaptées à la
 production.
 
-Connaitre le port utiliser par le terminal ou powershell
+#Connaitre le port utiliser par le terminal ou powershell
 
 ```powershell
 Get-NetTCPConnection -State Listen |
@@ -131,15 +131,15 @@ Select-Object LocalAddress, LocalPort, State, OwningProcess,
 @{Name="Application";Expression={(Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName}} |
 Format-Table -AutoSize
 ```
-
-Activation de Terminal 1 - API
+#Activation de Terminal
+1 - API
 
 ```powershell
 cd E:\web\QRCOLLECT\backend
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Activation Terminal 2 - Interface
+2 - Interface
 
 ```powershell
 cd E:\web\QRCOLLECT\frontend
@@ -172,11 +172,8 @@ Il n'est pas nécessaire d'exécuter les deux. En développement, `npm run dev`
 met les changements du frontend à jour automatiquement; aucun build n'est
 nécessaire. Après un build de production, déployez le contenu de `frontend/dist`
 sur IIS.
-# QRCOLLECT
-# QRCOLLECT
 
-
-Commande GIT
+#Commande GIT
 ```powershell
 git status
 git branch
@@ -185,7 +182,7 @@ git commit -m "Version ..."
 git push origin collect
 ```
 
-Ajouter une nouvelle langue plus tard
+#Ajouter une nouvelle langue plus tard
 Il suffit de compléter LANG_META dans Collect.vue :
 ```powershell
 js
